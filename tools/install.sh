@@ -121,6 +121,8 @@ install -m 0644 -o root -g root -- "$core_source/LICENSE" "$core_source/manifest
 runuser -u "$service_user" -- env NODUS_CORE_BINARY="$stage/core/1.0.0/$core_name" "$stage/nodus" version --json >/dev/null ||
     fail '二进制无法在当前 Linux 主机运行'
 if [[ ! -e $config && ! -L $config ]]; then
+    # 已安装实例丢失配置时不以默认模板静默重新初始化。
+    [[ ! -e $exe && ! -e $unit ]] || fail '已有安装的配置缺失，请恢复原配置后重试；不会重新初始化'
     install -d -m 0700 -o "$service_user" -g "$group" -- "$stage/config-init"
     runuser -u "$service_user" -- env NODUS_CORE_BINARY="$stage/core/1.0.0/$core_name" "$stage/nodus" --config "$stage/config-init/config.yaml" config init >/dev/null
     ln -- "$stage/config-init/config.yaml" "$config"

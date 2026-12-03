@@ -108,7 +108,26 @@ def rollback(root):
     try:
         first=install(old);assert first.returncode==0,(first.stdout,first.stderr)
         cli('mesh','create','--network','review')
-        identity=next((base/'state').glob('*.identity-v1'));before=identity.read_bytes();config=sha(base/'config.yaml')
+        identity=next((base/'state').glob('*.identity-v1'));before=identity.read_bytes()
+        # 写入用户注释，成功升级和失败回滚均不得用默认模板重新生成此配置。
+        configuration=base/'config.yaml'
+        configuration.write_text('# user configuration sentinel\n'+configuration.read_text())
+        config=sha(configuration)
+        second=install(old);assert second.returncode==0,(second.stdout,second.stderr)
+        assert sha(configuration)==config and identity.read_bytes()==before
+        cli('status')
+        print('successful_update_preserves_existing_configuration_and_identity=PASS',flush=True)
+        saved_configuration=base/'config.saved'
+        configuration.rename(saved_configuration)
+        try:
+            missing=install(old)
+            assert missing.returncode!=0 and '配置缺失' in missing.stderr
+            assert not configuration.exists()
+        finally:
+            saved_configuration.rename(configuration)
+        assert sha(configuration)==config and identity.read_bytes()==before
+        cli('status')
+        print('missing_configuration_is_not_reinitialized_during_update=PASS',flush=True)
         installed_core=base/'core'/'1.0.0'/core_name
         original_core=sha(installed_core)
         # 候选 Core 改为等价执行包装，以不同哈希验证失败升级确实恢复了上一版 Core。

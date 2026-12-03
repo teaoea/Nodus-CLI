@@ -1,125 +1,300 @@
 # Nodus CLI
 
-`nodus` 仅负责 Linux Mesh 节点部署，提供安装、配置交付、节点身份保存与恢复、进程启停、本地状态查询和必要诊断。Mesh 协议与节点业务由 Core 执行。项目职责见[《代码编写规范》第二章](agents/代码编写规范.md#二项目职责与-core-边界must)，当前接入的命令见 [CLI.md](CLI.md)。
+Nodus CLI 用于在 Linux 服务器部署和管理 Mesh 节点，支持 Nodus 节点、入网邀请与二维码，以及官方 Tailscale／接入已有 Headscale 的独立节点实例。
 
-非 Linux 目标在编译阶段明确拒绝。支持目标为 Linux x86_64 和 arm64；测试须在 Linux 执行，最低系统兼容性以实际验收为准。开发主机可交叉编译 Linux 目标。
+当前版本：**1.0.0**。从 [GitHub Releases](https://github.com/teaoea/Nodus-CLI/releases/tag/v1.0.0) 下载已编译的发布包，服务器无需安装 Rust、Cargo 或取得私有 Core 源码。
 
-## Linux 系统安装
+## 下载与安装
 
-在具有 systemd 的主机上解压对应架构的预构建发布包，再执行安装脚本。发布包包含 `nodus`、`core/1.0.0/` 和 `tools/`。服务器不使用源码构建；缺少二进制或配套 Core 时明确失败。
+### 在线安装
+
+在线入口会自动识别架构、下载并校验发布包，然后创建 `nodus.service`、安装及数据目录，生成默认配置，启动服务并启用开机自启。需要运行 systemd 的 GNU/glibc Linux；root 用户去掉 `sudo`。
 
 ```bash
-./tools/install.sh
-./tools/install.sh --binary /path/to/nodus
+curl --fail --location --output install-nodus.sh \
+  https://raw.githubusercontent.com/teaoea/Nodus-CLI/main/install.sh &&
+sudo bash install-nodus.sh
 ```
 
-脚本通过 sudo 执行系统安装步骤，生成默认配置并保留已存在的配置。安装结束前，系统级 `nodus.service` 必须已运行、已启用开机自启，并能通过本地控制接口查询。服务开机随 `multi-user.target` 启动，以非 root 的 `nodus` 系统账号运行，无需有用户登录。
+默认通过 GitHub `latest` 入口识别最新稳定版，不自动选择 dev／预发布。**首次安装和以后更新使用同一个命令**：`sudo bash install-nodus.sh`。仅在尚未初始化且配置不存在时生成默认配置；已有配置和身份保持。
 
-升级前保留已安装的二进制和服务单元。新版本启动或就绪检查失败时，恢复旧版文件和原服务启停、自启状态。配置和节点身份在回滚期间保留。回滚无法确认时，脚本报告恢复目录。
+可手动选择已发布版本，包括开发版：
 
-| 项目 | 路径 |
+```bash
+sudo bash install-nodus.sh --version 1.0.0
+sudo bash install-nodus.sh --version dev
+sudo bash install-nodus.sh --version 1.1.0-dev.1
+```
+
+开发版须已发布对应标签、架构包及 `SHA256SUMS`。不存在时明确失败，不自动回退到其他版本。`--version` 选择 CLI 发布版本，配套 Core 由该发布包固定。安装完成后运行：
+
+```bash
+nodus version --json
+sudo systemctl status nodus.service --no-pager
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock status --json
+```
+
+如需显式内存预算，或安装成功后从已有私有配置生成二维码：
+
+```bash
+sudo bash install-nodus.sh --memory-budget 256MiB
+sudo bash install-nodus.sh --join-config /private/join.json --qr-output /private/join.svg
+```
+
+默认不设内存预算上限。首次安装创建 `/usr/local/etc/nodus/config.yaml`；已有配置和身份不会被默认模板覆盖；已安装实例丢失配置时会拒绝更新，要求恢复原配置，不静默重新初始化。在线入口不从源码构建，服务、权限和升级回滚统一调用发布包内的 [系统安装器](tools/install.sh)。
+
+也可按下面步骤手动下载和安装。
+
+### 1. 选择服务器架构
+
+运行 `uname -m` 查看架构：
+
+| 输出 | 下载文件 |
 | --- | --- |
-| 主配置 | `/usr/local/etc/nodus/config.yaml` |
-| 可执行文件 | `/usr/local/etc/nodus/nodus`，从 `/usr/local/bin/nodus` 软链接 |
-| 服务单元 | `/usr/local/etc/nodus/nodus.service`，从 `/etc/systemd/system/nodus.service` 软链接 |
-| 控制 Socket | `/usr/local/etc/nodus/run/nodus.sock` |
-| 私有目录 | `/usr/local/etc/nodus/state`、`/usr/local/etc/nodus/logs` |
-| 可选 Mesh 启动部署 | `/usr/local/etc/nodus/mesh-bootstrap.json` |
+| `x86_64`／`amd64`，Intel 或 AMD 64 位服务器 | [nodus-cli-1.0.0-linux-x86_64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/nodus-cli-1.0.0-linux-x86_64-gnu.tar.gz) |
+| `aarch64`／`arm64`，ARM64 服务器 | [nodus-cli-1.0.0-linux-arm64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/nodus-cli-1.0.0-linux-arm64-gnu.tar.gz) |
+| SHA-256 校验文件 | [SHA256SUMS](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/SHA256SUMS) |
+
+系统安装需要 GNU/glibc Linux、运行中的 systemd 和管理权限，适用于具备这些条件的 Debian／Ubuntu 等服务器。准备 `curl`、`tar`、`sha256sum` 及系统管理工具。Alpine／musl、macOS 和 Windows 不使用这些 Linux 发布包。
+
+### 2. 下载、校验并安装
+
+以下以 **x86_64** 为例；ARM64 服务器将 `nodus_arch=x86_64` 改为 `nodus_arch=arm64`。当前已是 root 时，去掉命令中的 `sudo`。
 
 ```bash
-systemctl status nodus.service
-sudo -u nodus /usr/local/bin/nodus status --json
+nodus_version=1.0.0
+nodus_arch=x86_64
+nodus_archive="nodus-cli-${nodus_version}-linux-${nodus_arch}-gnu.tar.gz"
+nodus_release="https://github.com/teaoea/Nodus-CLI/releases/download/v${nodus_version}"
+
+mkdir -p "$HOME/nodus-cli-downloads/$nodus_version"
+cd "$HOME/nodus-cli-downloads/$nodus_version"
+
+curl --fail --location --retry 3 --output "$nodus_archive" "$nodus_release/$nodus_archive" &&
+curl --fail --location --retry 3 --output SHA256SUMS "$nodus_release/SHA256SUMS" &&
+sha256sum --ignore-missing --check SHA256SUMS &&
+tar --no-same-owner -xzf "$nodus_archive" &&
+cd "${nodus_archive%.tar.gz}" &&
+sudo bash tools/install.sh
+```
+
+完整发布包包含 `nodus`、`core/1.0.0/`、安装工具和许可材料。**保留解包目录，不要只复制单独的 `nodus` 文件。** 安装脚本会校验并安装 CLI 与配套 Core，生成默认配置，以非 root 的 `nodus` 账号启动 `nodus.service`，并启用开机自启。
+
+安装只确认本地服务就绪；真实 Mesh 入网还需要网络配置及可用的协调服务／签名目录，见下文。
+
+### 3. 确认安装结果
+
+```bash
+nodus version --json
+sudo systemctl status nodus.service --no-pager
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock status --json
+```
+
+`version` 中的 `cli_version` 应为 `1.0.0`。在线控制命令须使用与服务相同的 `nodus` 账号；下文都显式指定系统服务的 Socket。
+
+## 常用操作
+
+### 帮助与版本
+
+```bash
+nodus --help
+nodus version --json
+nodus help config
+nodus help qr
+nodus help tailnet
+nodus help invite
+```
+
+加 `--json` 输出机器可读结果。成功退出码为 `0`；失败原因、原始 Core 错误和恢复提示见结果中的 `error`。完整参数和退出码见 [CLI.md](CLI.md)。
+
+### 管理服务
+
+```bash
+sudo systemctl restart nodus.service
+sudo systemctl stop nodus.service
+sudo systemctl start nodus.service
+sudo systemctl is-enabled nodus.service
+sudo journalctl -u nodus.service -n 100 --no-pager
+```
+
+日常服务启停使用 systemd。`nodus stop` 是直接请求指定实例关闭的控制命令；需要保持系统服务运行时，优先使用 `systemctl restart`。
+
+### 查看和修改配置
+
+```bash
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock config current --json
 sudoedit /usr/local/etc/nodus/config.yaml
-sudo -u nodus /usr/local/bin/nodus config reload --json
+sudo -u nodus nodus config check /usr/local/etc/nodus/config.yaml --json
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock config reload --json
 ```
 
-新配置关闭本地代理、LAN 共享与系统 TUN 接管。旧配置不会被安装脚本覆盖；旧配置若启用了这些能力，须先显式关闭，再运行 Mesh 宿主。以普通用户直接运行开发二进制时，用 `nodus config init` 生成 `$XDG_CONFIG_HOME/nodus/config.yaml`，未设置时使用 `$HOME/.config/nodus/config.yaml`，运行时显式提供私有目录中的 Socket 路径。
+`config check` 只校验文件，`config reload` 才提交运行态更新。校验或提交被拒绝时保留原有效配置。Mesh 宿主配置必须关闭本地系统代理、LAN 共享入口及系统 TUN 接管；安装生成的默认配置已关闭这些开关。
 
-如需在系统服务启动时自动组网，先以 `nodus` 服务账号执行 `mesh create --network <ID>` 保存节点身份。将 [Mesh 启动部署文件](CLI.md) 放在上表可选路径，由 `nodus` 所有且权限为 `0600` 或 `0400`，然后用原安装命令重新部署服务单元。安装脚本保留该文件，服务启动后由 Core 获取外部签名目录并建立连接。用 `sudo -u nodus /usr/local/bin/nodus mesh status --network <ID> --json` 查看本机授权和 UDP 会话状态。
-
-需要随节点部署受限 LAN 服务时，在同一启动文件内设置 `control_setup`。服务按原路径交付 Core，`mesh status` 的 `data.control_status` 提供控制传输、部署等待状态和资源登记结果。 [部署配置与状态字段](CLI.md#21-守护进程与基础观测)
-
-## 阶段实施状态
-
-L0 已交付，Mesh 部署宿主与身份恢复已接入工作区；当前验证与剩余部署验收见本地 `TODO.md`。可用 `nodus mesh create --network lab` 配置本地 Nodus 节点，用 `mesh status` 查询或用 `mesh down` 移除。守护进程指定私有 `--state-dir` 时保存并恢复节点身份。 [命令契约](CLI.md)
-
-开发规范和依赖许可分别见 [AGENTS.md](AGENTS.md) 与 [LICESE.md](LICESE.md)。
-
-职责收敛后已移除 `proxy`、`route`、`node`、`conn`、`dns`、`tun`、`gateway`、`device`、`mitm`、`server` 命令，`--connection-limit`、`--enable-tun` 选项及 `--kind gateway/server`。这些调用返回用法错误（退出码 2）。本地控制协议更新为 v4，客户端和守护进程需一起升级。
-
-## 独立构建与 Core 二进制
-
-CLI 不链接 Core crate，也不依赖私有 Core 项目目录。配置解析、组网、身份及预算裁决由 `core/1.0.0/` 的预构建最小 Core 二进制执行。两者使用私有 stdin/stdout 有界 JSON 帧通信，不开放额外网络管理端口。CLI 启动时核对资源权限、SHA-256、协议、架构及 `mesh-node` 能力；Core 不可用时明确失败。
-
-在开发机使用 Rust Linux target、Zig 与 cargo-zigbuild 独立构建发布包：
+默认不设置 Core 内存预算上限。如需显式设置，在解包目录重新安装：
 
 ```bash
-python3 tools/package.py --arch arm64 --output /path/to/new-output
-python3 tools/package.py --arch x86_64 --output /path/to/another-new-output
+sudo bash tools/install.sh --memory-budget 256MiB
 ```
 
-已有输出目录拒绝覆盖。工具只编译 CLI，并打包对应架构的既有 Core、MIT 许可、校验清单及 `notices/`，不编译或复制私有 Core 项目。版本目录名为 `1.0.0`，实际 Core 开发版本及源码 dirty 状态以 `manifest.json` 和进程版本回执为准。Core 二进制固定 `mesh-node`，版本输出的 C ABI 版本及能力位为 0。
+重新安装会更新服务参数并重启，保留既有配置和身份。该参数限制 Core 登记的预算，不等于进程 RSS 上限。
 
-默认从 CLI 可执行文件旁的 `core/1.0.0/` 定位 Core。开发测试可显式设置绝对路径 `NODUS_CORE_BINARY`，仍须有同目录清单且通过校验，不回退到其他 Core。运行集成测试时向测试进程传入对应架构的该变量。外部协调服务工具回归单独标记为 ignored，通过 `NODUS_TEST_COORDINATOR` 显式提供工具路径再执行。
+## 使用 Nodus Mesh
 
-## 卸载并保留节点资产
+### 创建本地节点身份
 
 ```bash
-./tools/uninstall.sh
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh create --network home-mesh --json
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh status --network home-mesh --json
 ```
 
-卸载先核对固定安装路径、服务单元和执行程序的归属，再停止服务、移除受管程序与服务链接。默认保留 `/usr/local/etc/nodus` 中的配置、节点身份、日志及专用账号，重新安装后可恢复身份。归属不明或安装不完整时拒绝删除，不提供隐式彻底清除。
+`home-mesh` 是网络 ID，用于选择和区分网络，同一网络的部署配置应使用一致的 ID。它不是设备名称，也不是登记密钥。
 
-内存预算默认不设置上限；需要限额时向安装脚本或 `nodus run` 传入 `--memory-budget 256MiB`。重新安装会更新服务预算并重启，保留配置与身份。
+`mesh create` 创建并保存本地身份，**不表示已与远端设备连通**。节点身份保存在服务状态目录，重启时自动恢复。
 
-## 入网二维码与邀请
+### 配置启动自动入网
 
-新增 `src/join_qr.rs` 负责离线 QR 编码，`src/deployment.rs` 委派协调服务与官方 tailnet 组件；`tools/tailnet.sh` 是编译进 `nodus` 的 Linux/systemd 管理脚本，不要求在目标机另放一份脚本。二维码编码使用 MIT 的 qrcodegen，无传递依赖。
+准备符合 [Mesh 启动部署契约](CLI.md#21-守护进程与基础观测)的 JSON 文件。它需要实际网络的 `network_id`、必填设备名称 `name`、签名目录地址与信任公钥等；网络要求登记时还需对应的登记配置。URL、公钥及登记凭据由你已有的协调服务提供。
 
-已部署 Nodus 协调服务后，先建立其账号可写的私有邀请目录，然后创建新设备的入网邀请：
+以下假设已准备好合法的 `/path/to/mesh-bootstrap.json`，并且已经为相同网络 ID 创建本地身份：
+
+```bash
+sudo install -m 0600 -o nodus -g "$(id -gn nodus)" \
+  /path/to/mesh-bootstrap.json /usr/local/etc/nodus/mesh-bootstrap.json
+
+# 在解包目录重新运行，使服务启动参数包含此文件。
+sudo bash tools/install.sh
+
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh status --network home-mesh --json
+```
+
+部署文件不能由普通参数中的秘密值替代；使用私有文件保存登记凭据。服务已运行、签名授权完成和对端连接建立是不同状态，以 `mesh status` 的真实回执为准。协调服务需要预先部署，此发布包不包含协调服务或控制服务器。
+
+### 停用或删除身份
+
+```bash
+# 停用网络，保留身份，之后可以重新激活。
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh down --network home-mesh --json
+
+# 显式清除该网络身份；再次创建时会产生新身份。
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh down --network home-mesh --purge-identity --json
+```
+
+## 生成入网二维码
+
+将已有私有入网 JSON 转为 SVG：
+
+```bash
+install -d -m 0700 "$HOME/nodus-invites"
+install -m 0600 /path/to/join.json "$HOME/nodus-invites/phone.json"
+nodus mesh qr --input "$HOME/nodus-invites/phone.json" --output "$HOME/nodus-invites/phone.svg"
+```
+
+输入须由调用账号所有且权限为 `0600`，输出目录须是该账号的私有目录，输出文件不得已存在。二维码可能包含登记凭据，应私密交付给目标设备。生成二维码不代表设备已入网。
+
+如已部署 `nodus-coordinator`，可通过 CLI 创建、导出或撤销邀请：
 
 ```bash
 sudo install -d -m 0700 -o nodus-coordinator -g nodus-coordinator /var/lib/nodus-coordinator/invitations
-sudo nodus invite create --id phone --node-id 3 --ipv4 10.99.0.3 --ipv6 fd99::3 --endpoint 192.0.2.30:48889 --expires-in 3600 --rendezvous 192.0.2.10:48444 --output /var/lib/nodus-coordinator/invitations/phone.json --qr-output /var/lib/nodus-coordinator/invitations/phone.svg
-sudo nodus invite export --id phone --output /var/lib/nodus-coordinator/invitations/phone-copy.json --qr-output /var/lib/nodus-coordinator/invitations/phone-copy.svg
+sudo nodus invite create --id phone --node-id 3 --ipv4 10.99.0.3 --ipv6 fd99::3 \
+  --endpoint 192.0.2.30:48889 --expires-in 3600 --rendezvous 192.0.2.10:48444 \
+  --output /var/lib/nodus-coordinator/invitations/phone.json \
+  --qr-output /var/lib/nodus-coordinator/invitations/phone.svg
+sudo nodus invite export --id phone --output /var/lib/nodus-coordinator/invitations/phone-copy.json
 sudo nodus invite revoke --id phone
 ```
 
-示例 UDP 地址须替换为实际部署地址；存在 NAT 时使用协调服务会合配置，并填写适用的初始可达端点。新设备在本机生成身份，首次有效登记后绑定公钥；二维码不含节点私钥。SVG/JSON 含登记凭据，应私密传给目标设备。App 既有导入解析器可读取这些 JSON 字段；实际扫码入口随 App 平台实现，CLI 不代替 App 证书信任设置。
+示例 IP、端口及网络参数须替换为实际部署值。默认协调工具路径为 `/usr/local/libexec/nodus-coordinator.py`，数据库为 `/var/lib/nodus-coordinator/registry.sqlite`；可通过 `--coordinator` 和 `--database` 显式指定。完整要求见 [邀请与二维码](CLI.md#3-节点邀请与二维码)。
 
-已有私有配置可单独导出，或安装成功后导出：
+## 与 Tailscale／Headscale 节点共存
 
-```bash
-nodus mesh qr --input /private/join.json --output /private/join.svg
-./tools/install.sh --binary /path/to/nodus --join-config /private/join.json --qr-output /private/join.svg
-```
-
-安装后的二维码导出失败不撤销已完成的节点部署。完整的凭据、输出权限、重试及生命周期见 [命令契约](CLI.md#3-节点邀请与二维码)。
-
-## 同一 VPS 共存 Tailscale 与 Headscale 节点
-
-准备同版本官方 Linux 二进制后：
+准备同版本的官方 Linux `tailscale` 与 `tailscaled` 二进制，并确保服务器有 Python 3。以下两个实例可与 `nodus.service` 同时运行：
 
 ```bash
-sudo nodus tailnet install --instance ts-main --kind tailscale --tailscale-bin /path/to/tailscale --tailscaled-bin /path/to/tailscaled
-sudo nodus tailnet install --instance hs-main --kind headscale --login-server https://headscale.example.com --tailscale-bin /path/to/tailscale --tailscaled-bin /path/to/tailscaled
+sudo nodus tailnet install --instance ts-main --kind tailscale \
+  --tailscale-bin /path/to/tailscale --tailscaled-bin /path/to/tailscaled
+sudo nodus tailnet up --instance ts-main
 sudo nodus tailnet status --instance ts-main --json
+
+sudo nodus tailnet install --instance hs-main --kind headscale \
+  --login-server https://headscale.example.com \
+  --tailscale-bin /path/to/tailscale --tailscaled-bin /path/to/tailscaled
+sudo nodus tailnet up --instance hs-main
 sudo nodus tailnet status --instance hs-main --json
 ```
 
-两者均为官方 `tailscaled` 的独立用户态实例，与既有 `nodus.service` 共存。每个实例单独保存身份、状态和 Socket，不修改主机路由/DNS。安装与服务启动不代表已登录；需要登记时使用 `nodus tailnet up --instance ID`，或通过 `--auth-key-file` 提供 root 的私有凭据文件。卸载保留身份，升级失败回滚仅处理目标实例。Headscale 是接入已有控制服务器，不包含控制服务器部署。具体路径、待配置状态与操作契约见 [官方节点部署](CLI.md#4-官方-tailscale--headscale-节点共存)。
+按登录回执完成登记；Headscale 地址需替换为已有控制服务器。需要 Auth Key 时用 `--auth-key-file` 指向 root 所有的私有文件，不在命令行传入密钥原文。
 
+这些实例使用独立账号、Socket、状态目录及用户态网络栈，不修改主机路由或 DNS。服务启动不代表已登录，Headscale 模式只负责接入已有服务器。更多生命周期操作见 [官方节点共存](CLI.md#4-官方-tailscale--headscale-节点共存)。
 
-## 安装故障回归
+## 日志与诊断
 
-`tests/test_installation.rs` 默认忽略需要 root/systemd 的故障集成测试，显式在隔离 Linux 使用 `--ignored --test-threads=1` 执行；`tests/support/systemd_installers.py` 为其专用夹具，创建并清理独占实例和账号。它覆盖首次安装发布前失败的安全重试，以及旧实例恢复必须经真实本地 IPC 确认；替身运行组件与缩短的测试等待窗口不代表真实账户或最低系统验收。
+```bash
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock logs status --json
+sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock diag export /usr/local/etc/nodus/logs/diagnostic.json --json
+```
 
-## 随附 Core 的许可检查
+`logs status` 查询 Core 日志状态；`diag export` 导出脱敏的宿主状态和配置摘要，目标文件已存在时拒绝覆盖。服务日志可通过 `journalctl -u nodus.service` 查看。创建日志目录不等于已开启 Core 日志，当前 CLI 未提供日志 tail／export，完整契约见 [日志与诊断](CLI.md)。
 
-第三方许可原文保留在 `notices/`；`core/1.0.0/manifest.json` 按固定 Core 资产的实际构建记录登记组件版本、适用架构及原文哈希，包含 ring 的 BoringSSL／once_cell 等嵌套声明。`tools/package.py` 在构建前及复制到包内后核验这些材料，缺失、越界或内容不符时阻止分发，不需要私有 Core 项目目录。
+Core 通道故障、请求超时或响应损坏后，操作可能返回退出码 `8`，表示结果未确认。后续停止也不会将强制回收伪装为正常关闭；应先核对服务状态与错误提示，再决定是否重试。
+
+## 升级与卸载
+
+在线安装和更新均运行 `sudo bash install-nodus.sh`，自动选择最新稳定版。手动下载用户可下载新版本的完整发布包、校验并解压，再执行其中的 `tools/install.sh`。脚本成对更新 CLI 与 Core，保留配置和节点身份；就绪失败时尝试恢复上一版及原服务状态。
+
+手动下载用户可在保留的解包目录执行卸载：
+
+```bash
+sudo bash tools/uninstall.sh
+```
+
+在线安装用户可单独下载同仓库的卸载脚本：
+
+```bash
+curl --fail --location --output uninstall-nodus.sh \
+  https://raw.githubusercontent.com/teaoea/Nodus-CLI/main/tools/uninstall.sh &&
+sudo bash uninstall-nodus.sh
+```
+
+默认保留配置、身份、日志及服务账号，以便重新安装后恢复。归属不明的文件不会被静默删除。
+
+## 安装路径
+
+| 项目 | 路径 |
+| --- | --- |
+| CLI | `/usr/local/etc/nodus/nodus`，入口为 `/usr/local/bin/nodus` |
+| 配套 Core | `/usr/local/etc/nodus/core/1.0.0/` |
+| 主配置 | `/usr/local/etc/nodus/config.yaml` |
+| 自动入网部署 | `/usr/local/etc/nodus/mesh-bootstrap.json` |
+| systemd 服务 | `/usr/local/etc/nodus/nodus.service`，服务名为 `nodus.service` |
+| 控制 Socket | `/usr/local/etc/nodus/run/nodus.sock` |
+| 身份及状态 | `/usr/local/etc/nodus/state/` |
+| 日志及诊断目录 | `/usr/local/etc/nodus/logs/` |
+
+## 开发、许可与验证范围
+
+CLI 独立构建，不链接 Core crate，也不要求私有 Core 项目目录。开发机安装 Rust Linux target、Zig 和 cargo-zigbuild 后，可运行：
+
+```bash
+python3 tools/package.py --arch arm64 --output /path/to/new-arm64-output
+python3 tools/package.py --arch x86_64 --output /path/to/new-x86_64-output
+```
+
+服务器安装使用 Releases 预构建包，不走源码编译。随附 Core 资源版本目录为 `1.0.0`，实际构建版本为 `1.0.0-dev`，原始来源与固定哈希见 `core/1.0.0/manifest.json`。
+
+本次发布通过 30 项普通 CLI 回归、5 项许可门禁、Clippy、两架构构建与包完整性检查，arm64 已完成本地 Linux 解包运行。两个 CLI 的最高 GLIBC 符号需求为 2.28；x86_64 实际运行、最低内核／glibc 实机以及真实网络互通未作为本次发布验收。
+
+CLI 及随附 Core 自有部分采用 MIT；第三方原文、版权和适用声明保留于 `notices/`，按固定资产清单逐项核验。开发机可单独运行：
 
 ```bash
 python3 tools/package.py --arch arm64 --check-resources
 python3 tools/package.py --arch x86_64 --check-resources
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_package_resources.py -v
+```
+
+完整命令见 [CLI.md](CLI.md)，许可登记见 [LICESE.md](LICESE.md)，开发约束见 [AGENTS.md](AGENTS.md)。
+
+在线安装入口的下载、校验及解包边界回归在 Linux/systemd 环境运行，使用替身包内安装器，不操作主机服务：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_online_installer.py -v
 ```

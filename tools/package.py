@@ -75,6 +75,7 @@ def main():
         '--filter-platform', target], cwd=ROOT, text=True))
     if any(p['source'] is None and p['name'] != 'nodus-cli' for p in metadata['packages']):
         parser.error('CLI 依赖图包含额外源码项目，拒绝打包')
+    version = next(p['version'] for p in metadata['packages'] if p['name'] == 'nodus-cli')
     name = 'nodus-core-linux-' + args.arch + '-gnu'
     # 构建过程仅接触 CLI 和 registry 依赖，不查找或编译私有 Core 项目。
     with tempfile.TemporaryDirectory(prefix='nodus-cli-package-') as temporary:
@@ -82,7 +83,7 @@ def main():
         subprocess.run(['cargo', 'zigbuild', '--locked', '--offline', '--release',
                         '--bin', 'nodus', '--target', target + '.2.28',
                         '--target-dir', str(temporary / 'target')], cwd=ROOT, check=True)
-        bundle = temporary / ('nodus-linux-' + args.arch + '-gnu')
+        bundle = temporary / ('nodus-cli-' + version + '-linux-' + args.arch + '-gnu')
         bundle.mkdir()
         shutil.copy2(temporary / 'target' / target / 'release' / 'nodus', bundle / 'nodus')
         core = bundle / 'core' / '1.0.0'

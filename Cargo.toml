@@ -1,6 +1,6 @@
 [package]
 name = "nodus-cli"
-version = "0.1.0-dev"
+version = "1.0.0"
 authors = ["可莉唯一的狗"]
 edition = "2024"
 rust-version = "1.89"

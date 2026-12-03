@@ -1,17 +1,20 @@
-# Nodus CLI 命令规范
+# Nodus CLI 命令契约
 
-本文登记 `nodus` 在当前 L0 开发工作区可用的命令、部分实现的入口和后续阶段规划。项目职责与运行组件分工见[《代码编写规范》第二章](agents/代码编写规范.md#二项目职责与-core-边界must)。通用设计、命令登记和稳定发布规则见[《命令行与输出契约》](agents/命令行与输出契约.md)。
+`nodus` 仅负责 Linux Mesh 节点部署，非 Linux 目标编译时拒绝。主机进程、配置和身份文件由 CLI 管理；组网、授权、连接和控制资源语义由 Core 提供。系统安装见 [README.md](README.md)。
 
-## 当前命令（L0）
+## 当前命令
 
-| 命令 | 已实现行为 |
+| 命令 | 部署用途 |
 | --- | --- |
-| `nodus help`、`nodus -h`、`nodus --help` | 显示当前可用命令和全局选项。`nodus --help version`、`nodus help version` 或 `nodus version --help` 查看版本帮助。`nodus --help config`、`nodus help config` 或 `nodus config --help` 查看配置帮助。`--json` 返回帮助主题和正文。 |
-| `nodus version`、`nodus -V`、`nodus --version` | 返回 CLI 和 Core 版本、Core ABI、构建来源、目标信息及当前阶段能力。TUN、透明网关、Mesh 和服务端均标为不可用。`nodus version` 不接受额外位置参数。 |
-| `nodus config check <FILE>` | 离线校验指定类型的配置，校验和输出均成功时退出 `0`。 |
-| `nodus config summary <FILE>` | 使用同一离线校验流程，成功后输出与配置类型对应的只读摘要。 |
+| `help`、`version` | 帮助、版本、Core 来源与构建能力 |
+| `config init/check/summary` | 创建宿主配置、离线校验与摘要；`--kind main` 为 Core 主 YAML，`--kind mesh` 仅离线校验 Tailscale/Headscale 配置，不表示已接入该节点部署 |
+| `run`、`daemon` | 持有单个 Core 的 Mesh 节点宿主 |
+| `status`、`stop` | 查询宿主或等待其关闭完成 |
+| `config current/apply/reload` | 查询或更新宿主主配置，失败保留旧代次 |
+| `mesh create/status/down` | 本地节点登记、真实 Mesh 状态和停用；可选择清除身份 |
+| `logs status`、`diag export <FILE>` | Core 日志状态和私有脱敏宿主诊断 |
 
-**部分实现的入口**。L0 的 `nodus run`（别名 `nodus daemon`）要求显式主配置路径和内存预算，核验可选的日志与状态目录，并执行主配置离线校验。前置检查通过后返回 `Unsupported`（退出码 `7`）。常驻进程、控制 Socket 和信号处理属于 L1，`--enable-tun` 对应的系统接管属于 L2。详见[守护进程与基础观测](#31-守护进程与基础观测)。
+已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v4 客户端和守护进程必须配套升级。
 
 ## 1. 全局约定
 
@@ -24,26 +27,27 @@ nodus [全局选项] <子命令> [子命令选项] [参数]
 | 选项 | L0 行为 | 默认值或来源 |
 | --- | --- | --- |
 | `--config <FILE>` | 可在命令前指定。离线 `config check/summary` 也可用位置参数，`run` 也接受命令名后的 `--config`。全局路径与位置参数或 `run` 内的路径冲突时退出 `2`。 | 调用方提供 |
-| `--memory-budget <SIZE>` | `run` 必填，离线 `config check/summary` 可选。有效值交给 Core 根预算池。支持字节整数及 `B`、`K/KB/KiB`、`M/MB/MiB`、`G/GB/GiB`，带 K、M、G 的单位按 1024 进位。非法值退出 `2`。 | 调用方提供 |
-| `--connection-limit <N>` | 须同时显式提供内存预算。CLI 检查连接数为平台整数范围内的正整数。活动连接限额属于 L1，由 Core 在运行时执行。 | 调用方提供 |
-| `--socket <PATH>` | 接受并校验显式路径。L0 尚未连接控制 Socket。 | 路径解析规则为 root 使用 `/run/nodus/nodus.sock`，非 root 使用 `$XDG_RUNTIME_DIR/nodus/nodus.sock`。非 root 未设置该变量或留空时需显式传路径。 |
-| `--timeout <DURATION>` | 在命令前接受并校验正整数时长，支持 `ms`、`s`、`m`，无后缀按秒处理。L0 尚未执行 IPC 请求超时。 | `10s` |
+| `--memory-budget <SIZE>` | 启动与离线 `config check/summary` 均可选；默认不设置 Core 内存上限。有效值交给 Core 根预算池。支持字节整数及 `B`、`K/KB/KiB`、`M/MB/MiB`、`G/GB/GiB`，带 K、M、G 的单位按 1024 进位。非法值退出 `2`。 | 调用方提供 |
+| `--socket <PATH>` | 接受并校验显式路径。系统安装默认使用 `/usr/local/etc/nodus/run/nodus.sock`。 | 路径解析规则为 root 使用 `/run/nodus/nodus.sock`，非 root 使用 `$XDG_RUNTIME_DIR/nodus/nodus.sock`。非 root 未设置该变量或留空时需显式传路径。 |
+| `--timeout <DURATION>` | 在命令前接受并校验正整数时长，支持 `ms`、`s`、`m`，无后缀按秒处理。用于本地 IPC 的连接与收发截止时间。 | `10s` |
 | `--json` | 输出机器可读结果。可在参数终止符 `--` 之前的全局或子命令位置传入（含与顶层 `-h`／`--help` 或 `-V`／`--version` 任意顺序连用）。 | 关闭 |
 | `-q, --quiet` | 简化支持精简输出的命令。与 `--verbose` 互斥。 | 关闭 |
 | `-v, --verbose` | 已接受参数并检查冲突。L0 渲染路径尚未使用该选项输出附加信息。 | 关闭 |
 | `-h, --help`／`-V, --version` | `-V`／`--version` 只作为顶层快捷项。顶层也支持帮助快捷项。`version --help`、`config --help`、`config check --help` 和 `config summary --help` 支持子命令帮助。 | 无 |
 
-`run`（含 `daemon`）和离线 `config check/summary` 的两个预算选项可放在命令前，或放在 `run/daemon`、`config check/summary` 后。同一字段重复时，以命令行从左到右最后一次赋值为准。CLI 合并后校验，将内存预算交给 Core 根预算池，并保留已校验的连接数输入。
+`run`（含 `daemon`）和离线 `config check/summary` 的内存预算选项可放在命令前，或放在 `run/daemon`、`config check/summary` 后。同一字段重复时，以命令行从左到右最后一次赋值为准。CLI 合并后校验，将内存预算交给 Core 根预算池。
 
 ### 1.2 执行模式与阶段标记
 
 - **`[离线]`**：无需守护进程。配置操作调用 Core 的适用接口。
-- **`[守护]`**：规划为常驻前台进程，可由 `systemd` 托管，持有活动 Core 实例与控制 Socket。
-- **`[IPC]`**：规划为通过受保护的 Unix Socket 向运行中的守护进程发送版本化请求。权限以[《守护进程与本地控制规范》](agents/守护进程与本地控制规范.md)为准。
-- **`[特权]`**：涉及 Linux TUN、nftables、路由或系统 DNS 等操作。具体授权按对应能力设计。
-- **`L0`／`L1`／`L2`／`L3`**：项目的交付阶段，开发路线记录在本地 `TODO.md`。当前可用范围见文首。
+- **`[守护]`**：常驻前台进程，可由 `systemd` 托管，持有活动 Core 实例与控制 Socket。
+- **`[IPC]`**：通过受保护的 Unix Socket 向运行中的守护进程发送版本化请求。权限以[《守护进程与本地控制规范》](agents/守护进程与本地控制规范.md)为准。
+- **`[特权]`**：涉及 Linux 运行组件所需的宿主权限。具体授权按对应能力设计。
+- **`L0`／`L1`**：工程和 Mesh 宿主的历史阶段标记，当前部署路线见本地 `TODO.md`。
 
-解析器已识别但能力尚未启用的入口，在适用的前置检查通过后返回结构化 `Unsupported`（退出码 `7`，Core 错误码 `100023`）。预算、路径及权限检查按该入口和已传参数执行，失败时返回实际错误。解析器无法识别的命令返回用法错误（退出码 `2`）。
+职责外及未知命令返回用法错误（退出码 `2`）。Core 使用 mesh-node 集合，不编译本地代理、LAN 共享入口和系统 TUN/VPN 接管；C ABI 版本与能力位为 0 表示此产品不提供完整 C ABI。
+
+Mesh 部署输入不受支持时返回结构化 `Unsupported`（退出码 `7`）。参数、路径和权限错误保留实际原因。
 
 ### 1.3 密钥与凭据
 
@@ -67,7 +71,7 @@ nodus [全局选项] <子命令> [子命令选项] [参数]
 
 ### 1.5 JSON 输出契约
 
-机器模式下，CLI 将单次结果写为 stdout 上的一行 UTF-8 JSON，CLI 的结果和错误渲染保持 stderr 为空。参数终止符 `--` 之前，独立的 `--json` 使用机器模式，包括参数解析失败的调用。当前命令接受的带值选项把紧随其后的参数作为值，即使它形如 `--json`。单独的 `--` 始终结束选项识别，带值选项紧接 `--` 时会报缺少值。终止符之后的参数按位置参数处理。帮助入口只接受对应帮助主题，额外位置参数返回退出码 `2`。例如 `nodus --json --help version -- extra` 将 JSON 用法错误写到 stdout。
+机器模式下，CLI 将单次结果写为 stdout 上的一行 UTF-8 JSON，CLI 的结果和错误渲染保持 stderr 为空。参数终止符 `--` 之前，独立的 `--json` 使用机器模式，包括参数解析失败的调用。当前命令接受的带值选项把紧随其后的参数作为值，即使它形如 `--json`。单独的 `--` 始终结束选项识别，带值选项紧接 `--` 时会报缺少值。终止符之后的参数按位置参数处理。帮助入口接受一个帮助主题，额外位置参数返回退出码 `2`。例如 `nodus --json --help version -- extra` 将 JSON 用法错误写到 stdout。
 
 离线命令成功示例：
 
@@ -85,70 +89,53 @@ nodus [全局选项] <子命令> [子命令选项] [参数]
 
 ---
 
-## 2. 命令规划总览
+## 2. Mesh 部署宿主
 
-此处为包含 L0 入口的完整规划树。当前版本可完成的操作以文首登记和实际 `--help` 为准。
+### 2.1 守护进程与基础观测
 
-```text
-nodus
-├── help                      # 查看当前可用命令 [离线][L0 已实现]
-├── run                       # [L0 前置校验已实现] 常驻守护进程 [L1 规划]
-├── stop                      # 优雅停止守护进程并等待真实清理 [IPC][L1]
-├── status                    # 查看运行状态、流量与预算占用 [IPC][L1]
-├── version                   # 查看版本与平台能力矩阵 [离线][L0 已实现]
-├── config                    # check / summary [L0 已实现]；apply / reload / current [L1 规划]
-├── proxy                     # status / start / stop (SOCKS5 & HTTP 入站) [L1]
-├── tun                       # status / up / down / verify (Linux TUN) [L2]
-├── route                     # mode / test / stats [L1]
-├── node                      # list / select / test / capabilities [L1]
-├── conn                      # list / show / close [L1]
-├── dns                       # status / query / history / cache / smart-cache [L1/L3]
-├── gateway                   # status / up / down / devices / allow / block / unblock / dhcp [L3]
-├── mesh                      # up / down / status / peers / ping / routes / admin [L1]
-├── device                    # list / capabilities / exec / op / share (G10–G16) [L3]
-├── mitm                      # status / ca / capture / rewrite [L3]
-├── server                    # run / status (nodus-wireguard-reality 服务端) [L3]
-├── logs                      # status / tail / export [L1]
-└── diag                      # export [L1]
-```
-
----
-
-## 3. 子命令详细定义
-
-本节中标为 L1、L2 或 L3 的操作属于规划。L0 部分以对应实现说明为准。
-
-### 3.1 守护进程与基础观测
-
-#### `nodus run`（L0 前置校验、L1 守护规划）
-
-L0 接受 `run` 与别名 `daemon`，完成参数、Core 根预算、可选私有目录与主配置校验。非法参数或预算值退出 `2`，目录权限拒绝退出 `5`。Core 预算提交和主配置校验的错误分别按对应阶段映射。前置校验通过后退出 `7`，未创建常驻进程或控制 Socket。
-
-L1 规划启动常驻宿主进程，持有唯一活动 Core 实例并监听本地控制 Socket。
+#### `nodus run`（L1 前台守护）
 
 ```text
-nodus run --config <FILE> --memory-budget <SIZE> [选项]
+nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-dir <DIR>] [--state-dir <DIR>] [--mesh-bootstrap <FILE>]
 ```
 
-- `--config <FILE>`：主 YAML 配置文件绝对或相对路径（必填）。
-- `--memory-budget <SIZE>` 为显式交付给 Core 的根内存预算，必填。如 `64MiB`、`256MiB`。
-- `--connection-limit <N>` 为可选连接上限。L0 校验连接数输入，Core 在运行时负责连接准入与内存计量。
-- `--log-dir <DIR>`：日志与诊断输出目录（遵循私有目录权限检查）。
-- `--state-dir <DIR>`：宿主运行态目录（智能缓存快照等）。
-- L0 接受 `--enable-tun` 标记。Linux TUN 接管为 L2 规划，需要相应权限。
-- L1 信号处理规划为 `SIGINT`／`SIGTERM` 触发优雅退出并等待资源释放，`SIGHUP` 提交与 `nodus config reload` 等价的重载意图。系统网络设置的还原随相应接管能力实现。
+`run` 与 `daemon` 等价。守护进程用主 YAML 及可选根内存预算创建 Core；未指定预算时不设上限。宿主只部署 Mesh，主配置必须关闭 `system-proxy`、`lan-share` 和 `tun`。启动及热更新拒绝启用这些能力的配置，拒绝热更新时保留旧配置和节点。未指定主配置时读取默认路径。
+
+`SIGINT`、`SIGTERM` 与 `stop` 共用关闭流程，`SIGHUP` 对当前配置源执行热重载。启用监听、端口或认证的变更由 Core 判定是否需要重启，拒绝热更新时保留旧修订。
+
+协调服务要求预授权注册时，在私有 Mesh 启动部署文件中加入 Core 契约的 `registration` 对象。CLI 在启动时将文件交付 Core，并通过 `mesh status` 呈现注册或目录错误。登记密钥保存在该私有文件中。
+
+`--mesh-bootstrap <FILE>` 是可选的启动部署参数，须同时指定 `--state-dir <DIR>`，且仅接受一份文件。先在使用该状态目录的实例内执行 `nodus mesh create --network <ID>` 保存身份，再带部署参数启动。文件须为运行用户所有的 `0600` 或 `0400` 普通文件，使用 Core 的 `mesh_nodus_auto_start` JSON 请求格式及对应的 `network_id`，其中首次启动的 `directory.expected_revision` 使用 `null`。CLI 只在进程启动时交付该文件。文件或对应活动身份无效时守护进程启动失败，错误保留 Core 原因。目录与网络后续状态由 Core 管理，可通过 `nodus mesh status --network <ID> --json` 查询 `data.nodus_auto`。守护进程能受理查询时，签名授权及对端连接可能仍在等待。
+
+需要在节点启动时发布受限 LAN 服务或预置操作授权，可在同一部署文件加入 Core 的 `control_setup` 对象。它包含 `schema_version: 1` 和 `setup` 数组。数组按顺序提交 `discover`、`confirm`，以及按需的 `allow_access`、`grant`。Core 使用当前签名目录核对对端公钥并校验整份配置。
+
+```json
+{
+  "control_setup": {
+    "schema_version": 1,
+    "setup": [
+      {"action":"discover","resource_id":"web","display_name":"LAN service","endpoint":"192.168.10.20:8080","transport":"tcp"},
+      {"action":"confirm","resource_id":"web"}
+    ]
+  }
+}
+```
+
+上述片段加入已有 `mesh_nodus_auto_start` 请求对象。确认资源后可用 `allow_access` 的 `resource_id` 和 `initiator_keys` 显式授予 LAN 访问。公钥可从各节点的 `mesh status` 获取。实例就绪后，现有 `mesh status --network <ID> --json` 的 `data.control_status` 直接显示 Core 回执。用 `transport_ready`、`setup_pending` 和登记数量判断部署进度。异步目录或配置失败仍从 `data.nodus_auto.last_error_code` 读取。修改启动计划后通过已有部署流程重启到新 Core 实例。本地 CLI 控制面继续使用 `mesh create`、`status`、`down`。
+
+本地协议先交换版本和实例身份。每连接受理一个请求，使用 4 字节大端长度和 JSON 正文，请求最多 8 KiB、响应最多 512 KiB。收到完整请求后操作按实例串行执行。断开或超时可能丢失确认，有副作用的操作返回退出码 8，调用方可查询当前实例和配置修订。
 
 #### `nodus stop` `[IPC][L1]`
 
 向运行中的守护进程发出优雅停止指令，并等待其完成真实资源释放与系统网络还原后返回。
 
 ```text
-nodus stop [--timeout <DURATION>]
+nodus [--timeout <DURATION>] stop
 ```
 
 #### `nodus status` `[IPC][L1]`
 
-输出当前活动实例 ID、运行时长、配置修订代次、路由模式、活动连接数、实时上下行速率与累计流量、真实内存预算占用，以及各子系统（proxy / tun / gateway / mesh / mitm）状态。
+输出宿主实例 ID、运行时长、配置修订和摘要、根内存预算与最近重载错误，`root_memory_budget_bytes: null` 表示未设置上限。`root_memory_used_bytes` 为 `null` 表示暂无该观测，Mesh 授权和连接状态使用 `mesh status` 查询。
 
 #### `nodus version` `[离线][L0 已实现]`
 
@@ -156,222 +143,129 @@ nodus stop [--timeout <DURATION>]
 
 ---
 
-### 3.2 配置管理（`nodus config`）
+### 2.2 配置管理（`nodus config`）
 
 | 命令 | 模式／阶段 | 说明 |
 | --- | --- | --- |
-| `nodus config check <FILE> [--kind <main\|gateway\|mesh\|server>]` | `[离线][L0 已实现]` | 使用对应类型的离线校验入口，返回实际结果 |
-| `nodus config summary <FILE> [--kind <main\|gateway\|mesh\|server>]` | `[离线][L0 已实现]` | 通过同一校验后返回该类型的只读摘要 |
+| `nodus config check <FILE> [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 使用对应类型的离线校验入口，返回实际结果 |
+| `nodus config summary <FILE> [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 通过同一校验后返回该类型的只读摘要 |
 | `nodus config apply <FILE> [--expected-revision <N>]` | `[IPC][L1]` | 原子发布新配置；若修订不匹配或校验失败，保留当前运行快照且不断开旧连接 |
 | `nodus config reload` | `[IPC][L1]` | 重读当前活动配置路径并原子发布 |
 | `nodus config current` | `[IPC][L1]` | 查看当前生效配置路径、修订代次、生效时间与摘要 |
 
-离线命令可用 `nodus --config <FILE> config check` 或 `nodus --config <FILE> config summary` 代替位置参数。两种方式同时提供时须指向同一规范化路径。两条命令均接受 `--memory-budget <SIZE>` 和可选的 `--connection-limit <N>`，位置和重复规则见第 1.1 节。
+离线命令可用 `nodus --config <FILE> config check` 或 `nodus --config <FILE> config summary` 代替位置参数。两种方式同时提供时须指向同一规范化路径。两条命令均接受 `--memory-budget <SIZE>`，位置和重复规则见第 1.1 节。
 
 | `--kind` | L0 输入与机器摘要 |
 | --- | --- |
 | `main`（默认） | Core 主配置 YAML。JSON 成功结果的 `data.main_summary` 包含路由模式、监听端口、节点和规则数量等。 |
-| `gateway`／`server` | 使用 Core 网关定义的 JSON 入口。摘要放在 `data.gateway_summary`。 |
 | `mesh` | 解析 Tailscale 类型的 JSON 配置并校验。摘要放在 `data.mesh_network_kind`。 |
 
 参数或预算值非法时退出 `2`。将有效预算提交到 Core 失败时，按原始 Core 错误映射，并标记阶段 `budget-apply`。主配置校验返回错误集合时，首项为文件权限拒绝则退出 `5`，其余情况退出 `3`，包括作为主配置问题返回的预算错误。其他配置类型的文件读取或 Core 校验失败沿各自的错误映射。主配置问题保留原始 Core 错误码，字段位置与截断状态见第 1.5 节。
 
 ---
 
-### 3.3 代理入站（`nodus proxy`）
+### 2.3 Linux Mesh 节点部署（`nodus mesh`）
+
+已实现的操作通过同 UID 本地 IPC 控制活动守护进程。每条操作都必须指定 `--network <ID>`。客户端和守护进程均使用 IPC v4，版本不匹配时在发送请求前拒绝。
 
 | 命令 | 模式／阶段 | 说明 |
 | --- | --- | --- |
-| `nodus proxy status` | `[IPC][L1]` | 查看 SOCKS5 / HTTP 入站监听地址、状态与当前会话数 |
-| `nodus proxy start [--socks <ADDR>] [--http <ADDR>] [--allow-lan]` | `[IPC][L1]` | 启用本地或 LAN 共享入站监听（默认仅监听 `127.0.0.1`） |
-| `nodus proxy stop [--socks \| --http \| --all]` | `[IPC][L1]` | 停止指定或全部代理入站监听，不影响本机 TUN 与 Mesh |
+| `nodus mesh create --network <ID>` | `[IPC][L1 已实现]` | 由 Core 生成 Nodus 节点身份并登记。同名活动节点返回 Core 错误。指定 `run --state-dir <DIR>` 时保存身份。 |
+| `nodus mesh status --network <ID>` | `[IPC][L1 已实现]` | 查看指定活动节点、本机公钥、权限代次、活动对等节点数量和观测。 |
+| `nodus mesh down --network <ID> [--purge-identity]` | `[IPC][L1 已实现]` | 停用指定节点并等待 Core 释放活动资源。显式指定 `--purge-identity` 时清除该节点保存的身份，也可用于已停用的节点。 |
+
+`create` 与 `status` 的 JSON `data` 返回 `network_id`、`network_kind`（`nodus-self-hosted`）、`local_node_public_key`（`nodekey:` 字符串）、`authority_generation`、`active_peer_count` 和 `peers`。创建时对等节点数量为 `0`，列表为空。`down` 返回网络标识、类型及撤销后的代次。主配置修订号在这些操作中保持原值。
+
+守护进程使用已存在的私有 `--state-dir <DIR>` 时，把由 Core 生成的身份保存为 `0600` 文件。重启时仅恢复活动节点。默认停用保留身份，再次 `mesh create` 复用原公钥。清除已停用身份的回执包含 `network_id` 与 `identity_purged: true`。缺省状态目录时，身份随守护进程退出而释放。创建成功表示完成本地登记。变更请求返回确认丢失时，可用 `nodus mesh status --network <ID>` 核对活动状态。
 
 ---
 
-### 3.4 Linux 系统 TUN（`nodus tun`）
+## 3. 部署诊断
 
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus tun status` | `[IPC][L2]` | 查看 TUN 接口名、IPv4/IPv6 地址、MTU、物理出口、路由／nftables 代次 |
-| `nodus tun up [--mtu <N>] [--dual-stack \| --ipv4-only] [--no-dns]` | `[IPC][特权][L2]` | 启动 `/dev/net/tun` 并事务化应用路由、防回环标记、nftables 与系统 DNS |
-| `nodus tun down` | `[IPC][特权][L2]` | 停止 TUN 并按事务记录确定性还原路由、nftables 与系统 DNS |
-| `nodus tun verify` | `[IPC][特权][L2]` | 只读核验内核实际接口、策略路由与 nftables 规则是否与已提交代次一致 |
+`logs status` 返回 Core 的日志状态。`diag export <FILE>` 只导出实例、配置代次、根内存预算与配置摘要，不包含身份、私钥或启动部署文件正文。新导出文件采用私有权限；目标已存在时拒绝覆盖。尚未提供日志 tail/export。
 
----
+## 4. 普通用户部署示例
 
-### 3.5 路由与规则（`nodus route`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus route mode [rule\|global\|direct]` | `[IPC][L1]` | 无参数查询当前模式；带参数原子切换路由模式并返回新代次 |
-| `nodus route test <TARGET> [--port <N>] [--protocol <tcp\|udp>] [--src-ip <IP>] [--config <FILE>]` | `[离线/IPC][L1]` | 判定目标命中的规则、规则集、原文行号与最终策略（带 `--config` 时离线评测，否则按活动快照评测） |
-| `nodus route stats` | `[IPC][L1]` | 返回当前代次有效规则数、规则集条目数与真实命中统计 |
-
----
-
-### 3.6 节点与测速（`nodus node`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus node list [--group <NAME>]` | `[IPC][L1]` | 列出代理节点／策略组及当前选中项 |
-| `nodus node select <GROUP> <NODE>` | `[IPC][L1]` | 切换指定策略组的当前出站节点 |
-| `nodus node test [NODE...] [--group <NAME>] [--mode <tcp\|handshake\|probe>] [--url <URL>] [--timeout <DURATION>]` | `[IPC][L1]` | 执行测速并明确区分 `tcp`（仅建连）、`handshake`（协议握手）与 `probe`（真实代理探针）阶段及结构化失败 |
-| `nodus node capabilities [NODE] [--config <FILE>]` | `[离线/IPC][L1]` | 只读查询节点协议、传输层、TLS/REALITY、UDP/XUDP 真实支持能力 |
-
----
-
-### 3.7 活动连接（`nodus conn`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus conn list [--limit <N>] [--offset <N>] [--src-ip <IP>] [--node <NAME>]` | `[IPC][L1]` | 分页查看活动连接（ID、来源、目标、命中规则、出站节点、上下行字节、时长） |
-| `nodus conn show <ID>` | `[IPC][L1]` | 查看单条连接的完整元数据与阶段信息 |
-| `nodus conn close (<ID> \| --src-ip <IP> \| --node <NAME> \| --all)` | `[IPC][L1]` | 主动关闭指定或匹配连接并等待真实释放 |
-
----
-
-### 3.8 DNS 与智能缓存（`nodus dns`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus dns status` | `[IPC][L1]` | 查看上游列表、Fake-IP、DNSSEC、缓存条目数与统计 |
-| `nodus dns query <DOMAIN> [--type <A\|AAAA\|HTTPS\|TXT>] [--no-cache]` | `[IPC][L1]` | 经 Core DNS 发起受控查询，返回应答、TTL、DNSSEC 验证态、上游来源与是否回退 |
-| `nodus dns history [--limit <N>] [--offset <N>]` | `[IPC][L1]` | 分页查看近期 DNS 查询记录（与缓存列表严格分离） |
-| `nodus dns cache list [--domain <FILTER>] [--limit <N>] [--offset <N>]` | `[IPC][L1]` | 分页查看当前 DNS 缓存条目与剩余 TTL |
-| `nodus dns cache clear [--domain <DOMAIN>]` | `[IPC][L1]` | 清空指定域名或全部 DNS 缓存 |
-| `nodus dns smart-cache export <FILE>` | `[IPC][L3]` | 导出智能缓存私有快照至指定文件 |
-| `nodus dns smart-cache restore <FILE>` | `[IPC][L3]` | 从快照文件恢复智能缓存（按契约先恢复禁用项再提交） |
-
----
-
-### 3.9 Linux 透明网关（`nodus gateway`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus gateway status` | `[IPC][L3]` | 查看透明网关运行状态、接入网卡、来源范围、合计流量与事务代次 |
-| `nodus gateway up --config <FILE>` | `[IPC][特权][L3]` | 独立启动透明网关，不中断本机 TUN 及其既有流 |
-| `nodus gateway down` | `[IPC][特权][L3]` | 独立停止透明网关并仅还原网关所拥有的系统设置 |
-| `nodus gateway devices` | `[IPC][L3]` | 按来源设备列出 IP、MAC/设备名（仅来自 DHCP 或 ARP/NDP）、最后活动时间、连接数与上下行流量 |
-| `nodus gateway allow <IP>` | `[IPC][L3]` | 将设备加入白名单 |
-| `nodus gateway block <IP>` | `[IPC][L3]` | 拉黑／禁用设备：阻止新流并立即断开该设备的既有转发连接 |
-| `nodus gateway unblock <IP>` | `[IPC][L3]` | 解除设备拉黑并恢复接入 |
-| `nodus gateway dhcp probe` | `[IPC][特权][L3]` | 探测局域网内现有 DHCP 服务器并如实报告（不修改路由器） |
-| `nodus gateway dhcp leases` | `[IPC][L3]` | 查询当前主网关 DHCP 租约（主机名、MAC、IP、到期时间与已分配数） |
-
----
-
-### 3.10 Mesh 与 Tailscale／Headscale（`nodus mesh`）
-
-> 支持多网络实例并存，所有命令均通过 `--network <ID>` 隔离网络归属与身份，禁止跨网络隐式桥接。
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus mesh up --network <ID> --backend <nodus\|tailscale\|headscale> [选项]` | `[IPC][L1]` | 加入指定网络；选项：`--control-url <URL>`、`--config <FILE>`、`--auth-key-file <FILE>`、`--key-dir <DIR>`、`--hostname <NAME>`、`--exit-node <PEER>`、`--advertise-routes <CIDR,...>` |
-| `nodus mesh down [--network <ID>]` | `[IPC][L1]` | 退出指定（或全部）Mesh 网络并撤销旧代次连接 |
-| `nodus mesh status [--network <ID>]` | `[IPC][L1]` | 查看登录生命周期状态、本机节点身份、虚拟 IPv4/IPv6、控制面与在线节点数 |
-| `nodus mesh peers [--network <ID>]` | `[IPC][L1]` | 列出对端节点、当前路径（直连／DERP 及区域）、远端端点、RTT、最近经验证握手时间与上下行字节 |
-| `nodus mesh ping <PEER> [--network <ID>] [--count <N>] [--via <auto\|direct\|derp>]` | `[IPC][L1]` | 经 DISCO／DERP／WireGuard 发送路径探针并输出真实往返时延 |
-| `nodus mesh routes [--network <ID>] [--set-exit-node <PEER\|none>]` | `[IPC][L1]` | 查看子网路由与 Exit Node 状态，或显式切换／取消 Exit Node（绝不自动改变默认出口） |
-| `nodus mesh admin nodes --network <ID> --token-file <FILE>` | `[IPC][L1]` | 经独立管理凭据查询 Tailscale／Headscale 网络节点列表 |
-| `nodus mesh admin approve <NODE_ID> --network <ID> --token-file <FILE>` | `[IPC][L1]` | 审批待准入节点 |
-| `nodus mesh admin remove <NODE_ID> --network <ID> --token-file <FILE>` | `[IPC][L1]` | 移除节点并撤销其访问权限 |
-| `nodus mesh admin routes <NODE_ID> --enable <CIDR,...> --network <ID> --token-file <FILE>` | `[IPC][L1]` | 审批节点的子网路由／出口宣告 |
-| `nodus mesh admin acl get --network <ID> --token-file <FILE>` | `[IPC][L1]` | 读取远端网络策略（ACL / HuJSON） |
-| `nodus mesh admin acl set <FILE> --network <ID> --token-file <FILE>` | `[IPC][L1]` | 提交远端网络策略并返回真实服务端校验结果 |
-
----
-
-### 3.11 统一设备控制（`nodus device`，G10–G16）
-
-> 不提供通用任意命令／任意脚本执行；仅支持经逐操作授权校验的类型化操作。对仅运行官方 Tailscale 客户端的节点，如实返回“网络可达但操作不支持”。
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus device list [--network <ID>]` | `[IPC][L3]` | 列出已注册的可控节点与经网关发布的 LAN 资源 |
-| `nodus device capabilities <NODE> [--network <ID>] [--resource <ID>]` | `[IPC][L3]` | 查询目标节点或 LAN 资源真实支持的能力清单 |
-| `nodus device exec <NODE> <OP> --network <ID> [--resource <ID>] [--params-file <JSON>] [--idempotency-key <KEY>] [--timeout <DURATION>]` | `[IPC][L3]` | 提交类型化设备操作，严格区分已发送／执行中／成功／失败／结果未知（有副作用操作断线不自动重放） |
-| `nodus device op status <REQ_ID>` | `[IPC][L3]` | 查询在途或历史操作的真实执行状态与回执 |
-| `nodus device op cancel <REQ_ID>` | `[IPC][L3]` | 尝试取消在途操作并如实返回是否可撤回 |
-| `nodus device share list` | `[IPC][L3]` | 查看本机作为网关发布的受限 LAN 资源清单 |
-| `nodus device share add --id <RES_ID> --target <HOST:PORT> --protocol <tcp\|udp> [--allow-peer <PEER,...>]` | `[IPC][L3]` | 受限发布单个 LAN 设备／服务（不开放整个子网） |
-| `nodus device share revoke <RES_ID>` | `[IPC][L3]` | 撤销资源发布并断开对应远程转发会话 |
-
----
-
-### 3.12 MitM、去广告与显式抓包（`nodus mitm`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus mitm status` | `[IPC][L3]` | 查看 MitM 启用状态、生效域名范围、HTTP/2 与 QUIC 回退策略及 CA 绑定状态 |
-| `nodus mitm ca load --cert-file <FILE> --key-file <FILE>` | `[IPC][L3]` | 向活动会话安全交付本地 CA 签发身份（检查 `0600` 权限，私钥不落日志） |
-| `nodus mitm capture start [--domain <FILTER>] [--limit <N>]` | `[IPC][L3]` | 启动受控显式请求捕获（遵循独立预算上限） |
-| `nodus mitm capture stop` | `[IPC][L3]` | 停止捕获并清理未提交缓冲，不中断既有连接 |
-| `nodus mitm capture status` | `[IPC][L3]` | 查看捕获状态、已采条目数与缓冲占用 |
-| `nodus mitm rewrite stats` | `[IPC][L3]` | 查看各原生复写插件／规则的命中、跳过、失败统计 |
-| `nodus mitm rewrite explain <REQ_ID>` | `[IPC][L3]` | 查看单条请求的脱敏复写诊断（配置修订、命中插件、实际动作与结果） |
-
----
-
-### 3.13 服务端模式（`nodus server`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus server run --config <FILE> --key-file <FILE> --memory-budget <SIZE>` | `[守护][L3]` | 启动 `nodus-wireguard-reality` 服务端（TCP 443 + REALITY 回落 + 服务端 DoH/DoT/出站 + 后续 QUIC 端口协商） |
-| `nodus server status` | `[IPC][L3]` | 查看服务端监听端口、当前 QUIC 端口租期／协商轮次、已认证客户端数与出站状态 |
-
----
-
-### 3.14 日志与诊断（`nodus logs` / `nodus diag`）
-
-| 命令 | 模式／阶段 | 说明 |
-| --- | --- | --- |
-| `nodus logs status` | `[IPC][L1]` | 查看访问日志与诊断日志目录、轮转文件数、写入状态与错误计数 |
-| `nodus logs tail [--channel <access\|runtime\|all>] [--level <info\|warn\|error>] [--lines <N>] [--follow]` | `[IPC][L1]` | 实时查看或回看运行日志 |
-| `nodus logs export <OUT_DIR> [--key-file <FILE>] [--since <TIME>]` | `[离线/IPC][L1]` | 导出或使用宿主密钥解密读取 `NODLOG2` 加密日志容器 |
-| `nodus diag export <OUT_FILE>` | `[IPC][L1]` | 导出脱敏结构化诊断包（配置代次、错误统计、预算水位、子系统状态，严禁包含私钥与凭据） |
-
----
-
-## 4. 使用示例
-
-### 4.1 当前可用（L0）
+在当前用户独占的 `0700` 工作目录内初始化配置并运行宿主。`state` 目录须已存在且为 `0700`。
 
 ```bash
-nodus --help
-nodus version --json
-nodus config check /etc/nodus/router.yaml
-nodus config summary /etc/nodus/router.yaml --json
+nodus --config /private/path/config.yaml config init
+nodus --socket /private/path/nodus.sock run --config /private/path/config.yaml --memory-budget 128MiB --state-dir /private/path/state
 ```
 
-### 4.2 后续阶段规划
-
-以下示例对应后续阶段。当前 `run` 仅执行前置校验，其他尚未启用的入口见第 1.2 节。
+另一个终端查询同一实例：
 
 ```bash
-# L1 守护进程
-nodus run --config /etc/nodus/router.yaml --memory-budget 256MiB --log-dir /var/log/nodus
-
-# L1 原子热更新配置与路由测试
-nodus config apply /etc/nodus/router.yaml
-nodus route test api.example.com --port 443 --protocol tcp --json
-
-# L1 加入自建 Headscale 网络并查看对端路径（免 root 用户态）
-nodus mesh up \
-  --network lab \
-  --backend headscale \
-  --control-url https://hs.example.com \
-  --auth-key-file /etc/nodus/keys/hs.authkey \
-  --key-dir /etc/nodus/keys/lab
-nodus mesh peers --network lab
-nodus mesh ping peer-a --network lab
-
-# L2 开启系统 TUN 接管并核验（需 CAP_NET_ADMIN）
-nodus tun up --dual-stack
-nodus tun verify
-nodus tun down
-
-# L3 透明网关设备查询与访问控制
-nodus gateway up --config /etc/nodus/gateway.yaml
-nodus gateway devices
-nodus gateway block 192.168.50.23
+nodus --socket /private/path/nodus.sock mesh create --network lab --json
+nodus --socket /private/path/nodus.sock mesh status --network lab --json
+nodus --socket /private/path/nodus.sock stop --json
 ```
+
+`create` 完成本地登记，实际入网须按启动部署文件交付 Core 所需的目录和授权配置，并查询实际状态。
+
+## 3. 节点邀请与二维码
+
+```text
+nodus invite create --id ID --node-id N --ipv4 IP --ipv6 IP --endpoint IP:PORT --expires-in SECONDS --output FILE [--rendezvous IP:PORT] [--listen IP:PORT] [--qr-output SVG]
+nodus invite export --id ID --output FILE [--rendezvous IP:PORT] [--listen IP:PORT] [--qr-output SVG]
+nodus invite revoke --id ID
+nodus mesh qr --input PRIVATE_JSON --output PRIVATE_SVG
+```
+
+`invite` 委派已部署的协调服务工具。默认工具为 `/usr/local/libexec/nodus-coordinator.py`，数据库为 `/var/lib/nodus-coordinator/registry.sqlite`，分别可由 `--coordinator`、`--database` 显式指定。root 自动以专用 `nodus-coordinator` 账号操作；普通用户只能操作自身拥有的部署。需要 Python 3 和 OpenSSL 3。输出父目录须事先创建为执行账号所有的 `0700` 私有目录。
+
+`create` 创建尚未绑定公钥的预授权邀请：节点标识、正整数节点号、私有 IPv4、ULA IPv6、初始可达 UDP 端点与首次认领有效秒数均须明确提供；不自动选择地址、覆盖节点或扩大授权。`--listen` 默认 `0.0.0.0:48889`，是导入设备的本机监听地址。`--rendezvous` 是协调服务 UDP 地址。节点身份由导入设备在本机生成，不进入邀请或二维码。新设备以邀请密钥对自身公钥对应 URL 生成登记证明；服务器验证后在签名目录提交事务中绑定公钥。错误证明、到期或另一身份不能消耗或复用邀请。同一已绑定节点的登记重试幂等；首次认领期限不代替节点后续撤销。
+
+`export` 重新导出未撤销的邀请，或已有节点的登记配置。已绑定邀请及旧式预授权节点的配置只属于原节点身份，不能给另一设备克隆身份。`revoke` 撤销邀请；若已绑定，同时撤销其节点并推进签名目录修订。其他实例按既有目录授权规则处理，不清除其宿主身份文件。
+
+`--output` 保存 App 可导入的 JSON；`--qr-output` 可同时生成 SVG 二维码。配置与二维码含登记凭据，均为 `0600`，不覆盖已有文件。正常 stdout/JSON 回执只包含标识、输出路径、有效期、绑定状态及二维码尺寸等元数据，不返回密钥或二维码正文。邀请创建成功而二维码失败时保留邀请，使用 `mesh qr` 或 `invite export` 的新输出路径恢复，不能盲目重新创建。
+
+`mesh qr` 是无需守护进程的离线导出，可读取 App 入网 JSON 或 Core 启动部署 JSON，投影为既有 App 导入字段。它过滤节点私钥及控制计划等字段，只生成二维码，不代表服务可达、HTTPS 受信任、已完成登记或节点已就绪。私有 CA 需要由设备另外信任，扫码不关闭证书验证。输出容量遵循 QR Code 编码能力，超出时明确拒绝。原节点配置必须以原身份使用。
+
+Nodus 安装脚本支持 `--join-config FILE [--qr-output SVG]`：服务部署与本地就绪确认成功后导出二维码，缺省 SVG 与输入同目录同名。二维码失败会报告该独立步骤失败，已经成功部署的服务保持运行；不因导出失败回滚节点。未提供输入时不导出凭据。
+
+## 4. 官方 Tailscale / Headscale 节点共存
+
+```text
+nodus tailnet install --instance ID --kind tailscale|headscale [--login-server HTTPS] [--tailscale-bin FILE --tailscaled-bin FILE] [--port N]
+nodus tailnet status|start|stop|down|uninstall --instance ID
+nodus tailnet up --instance ID [--auth-key-file FILE]
+```
+
+需要 root、Linux/systemd、Python 3 和同版本的官方 `tailscale`/`tailscaled` 二进制；可显式提供，也可从系统 PATH 定位。本工具不下载或隐式升级运行组件。实例名为 1–16 位小写字母、数字及连字符，以字母开头。各实例使用 `/usr/local/etc/nodus-tailnets/<ID>`，单独的非 root 账号 `nodus-ts-<ID>`、服务 `nodus-tailnet-<ID>.service`、状态目录及控制 Socket。
+
+使用官方 `userspace-networking` 模式，UDP 端口默认 0（组件自动选择），可用 `--port` 显式指定。Nodus、Tailscale 及 Headscale 节点可同时运行，不共享身份、Socket、端口租约或配置。它不创建系统 TUN、改写宿主路由或 DNS，也不提供代理端口；用户态节点的网络行为由官方运行组件负责。此处 Headscale 指接入已有 Headscale 控制服务器的节点，不安装 Headscale 服务器。
+
+`install` 安装独立服务，启用自启并确认官方本地控制接口可查询；`node_ready` 仅在组件 `BackendState` 为 `Running` 时为 true。`NeedsLogin` 表示服务已部署但尚未登记。Headscale 可先部署而不提供地址，此时 `requires_login_server: true`，`up` 明确拒绝；在未配置的实例上重新安装并显式设置 `--login-server` 后再登记。已有非空控制服务器不能静默替换。重复安装默认保留已保存的控制服务器和 UDP 端口。
+
+`up` 启动登记，拒绝命令行明文 Auth Key。`--auth-key-file` 只接受 root 所有、0600、无符号或硬链接的普通文件，临时以服务账号私有权限交付官方组件后清理。没有密钥时官方组件可能返回网页登录地址，仅在该显式操作的结果中交付；不登记真实账户时只运行 `install/status`。禁用接受系统 DNS 与对端路由。Headscale 使用其 HTTPS 控制地址。
+
+`stop/start` 仅停止或启动指定服务；`down` 委派指定官方节点下线，不影响其他实例。升级失败恢复旧二进制、单元、自启与启停状态，并核对旧本地接口恢复。`uninstall` 核对归属并停止服务后移除受管程序及单元，保留专用账号、配置与身份，重新安装可恢复；不清理系统自带 tailscaled 或其他实例。归属不明时拒绝接管。
+
+这些管理命令支持全局 `--json`，输出为同一 CLI 成功/失败信封。参数错误退出 2，明确权限拒绝退出 5，实际部署步骤失败以宿主 `DeploymentFailed`（`origin: cli`、无伪造 Core 数字码）退出 1；包含阶段及安全恢复提示。状态查询区分服务状态、已启用自启、运行组件登记状态与节点就绪。
+
+
+Nodus Core 部署文档的 `name` 是必填设备名，独立于 `network_id`；签名目录的每个节点同样须带 name，不兼容旧无名称节点。扫码导出会保留已提供的 name；未登记邀请尚无设备名时，App 要求用户填写后才提交。完整部署示例见 Core 的 `examples_config/mesh_nodus_deployment.json`。主 YAML 的代理节点 name 与 Mesh 设备名称无关。
+
+
+### 部署失败协议与恢复边界
+
+邀请协调工具的 argparse／参数校验退出 2 映射 CLI `UsageError`/2，明确的文件权限策略退出 77 映射 `PermissionDenied`/5；实际运行失败返回 `DeploymentFailed`/1。二维码子 nodus 使用原 JSON 错误信封，父进程保留其退出分类、错误标识、实际阶段和原因；邀请已创建时追加恢复提示，保留配置与邀请，不建议重新创建。
+
+Mesh 配置更新由 Core mesh-node 在解析出实际候选 Document 后、发布前校验 system-proxy/lan-share/tun 均关闭。CLI 不再先校验文件后仅凭路径提交另一份内容；原始配置来源与相对资源语义保持。
+
+官方 tailnet 首次发布前失败时，仅允许重试带本工具 root 归属标记、没有已发布程序和配置、且私有目录为空的准备状态；专用账号按 home/shell 核对后复用。发现未知文件、链接、身份数据或归属冲突时保留现场并拒绝接管。
+
+Nodus 安装器回滚原本 active 的实例时，以有界等待同时核对旧服务 active 和本地 IPC status；原本 inactive 的实例不因检查而启动。恢复未确认时保留旧二进制、单元及恢复目录，原始升级失败仍以非零状态返回。只有确认恢复的路径清理恢复材料。
+
+## 独立 Core 进程边界
+
+CLI 禁止链接 Core crate。`version`、离线配置校验及守护进程通过随包 Core 可执行文件取得真实回执。资源目录为执行文件旁的 `core/1.0.0/`，启动时验证所有者、写入权限、SHA-256、协议版本、Linux 架构与 mesh-node 能力。显式 `NODUS_CORE_BINARY` 必须是绝对路径并有同目录 manifest.json；无效时失败，不搜索私有项目目录。
+
+默认根预算无上限；显式预算随打开会话或离线配置请求交给 Core，不在 CLI 进程设置全局 Core 状态。预算摘要的 target_object 为 `core.root_registered_budget`。配置摘要、Core 六位错误码、原参数及问题位置通过协议保留；CLI 仅按 Core 返回的结构化类别映射退出码。管道断开、超时或响应损坏时返回结果未确认（退出码 8），不能解释为操作未执行。握手协议、架构或能力不匹配时拒绝启动（退出码 7）。通信缓冲最大 12 MiB，每次请求读写共享 30 秒截止时间；关闭确认丢失时不得报告关闭成功。
+
+系统安装只接受预构建发布包，成对校验、安装和回滚 CLI 与 Core；不在服务器调用 Cargo 或私有 Core 构建脚本。离线帮助、二维码转换等不调用 Core 的命令仍可独立执行。配置校验虽无需守护进程，仍需要随包 Core。
+
+### Core 通道故障后的停止结果
+
+Core 管道断开、超时或响应结构损坏后，通道立即停用并保留原始失败。后续查询和停止返回结果未确认（退出码 8），即使强制终止并回收了子进程，也不转换为正常关闭成功。错误的 recovery_hint 区分强制终止请求、已核实的进程回收及未确认的回收；实例退出仍清理其宿主端点。正常 Core 业务拒绝保留原码，同一通道可继续处理其他操作。只有取得 Core 关闭回执并确认成功退出，才报告正常停止。

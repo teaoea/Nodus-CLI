@@ -1,22 +1,12 @@
-//! `nodus` 与 `Nodus-Core` 的受约束集成边界（L0-01 / L0-04）。
-//!
-//! 职责与不变量：
-//! 1. 所有配置解析、摘要提取、批量诊断与资源预算设置均委派给 `nodus_core` 的公开 Rust 接口；
-//! 2. CLI 不复制任何协议、路由、DNS、Mesh 或配置校验逻辑；
-//! 3. 平台与构建能力矩阵诚实反映当前锁定 Core 的构建元数据与阶段实现边界。
-
-use crate::{budget::ResourceBudgetConfig, output::CliError, security::resolve_authorized_path};
-use nodus_core::{
-    configuration::{Summary as CoreConfigSummary, check_file_all, check_yaml_all},
-    error::diagnostics::provenance::{Build as CoreBuildInfo, build as core_build_info},
-    ffi::{nodus_core_abi_version, nodus_core_capabilities},
-    gateway::{
-        contract::{Definition as GatewayDefinition, Summary as GatewaySummary},
-        mesh::ts_identity::TailscaleProfileConfig,
-    },
-    storage::read_configuration,
+//! CLI 与预构建 Core 的进程接口：配置解析、预算裁决和版本溯源由独立 Core 执行。
+use crate::{
+    budget::ResourceBudgetConfig,
+    core_process::{self, CoreProcess},
+    output::CliError,
+    security::resolve_authorized_path,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// 配置校验与摘要的目标类型（对应 `nodus config check/summary --kind`）。
@@ -25,20 +15,16 @@ use std::path::Path;
 pub enum ConfigKind {
     #[default]
     Main,
-    Gateway,
     Mesh,
-    Server,
 }
 
 impl ConfigKind {
     pub fn parse(raw: &str) -> Result<Self, CliError> {
         match raw.trim() {
             "main" => Ok(Self::Main),
-            "gateway" => Ok(Self::Gateway),
             "mesh" => Ok(Self::Mesh),
-            "server" => Ok(Self::Server),
             other => Err(CliError::usage(format!(
-                "无效的配置类型 `--kind {other}`（可选值：main、gateway、mesh、server）"
+                "无效的配置类型 `--kind {other}`（可选值：main、mesh）"
             ))),
         }
     }
@@ -46,84 +32,79 @@ impl ConfigKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Main => "main",
-            Self::Gateway => "gateway",
             Self::Mesh => "mesh",
-            Self::Server => "server",
         }
     }
 }
 
 /// 平台与阶段能力矩阵（用于 `nodus version` 输出，严格区分 Core 能力位与 CLI 当前阶段支持态）。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
     pub offline_config_check: bool,
     pub explicit_memory_budget: bool,
     pub secret_file_isolation: bool,
-    pub local_tun_takeover: bool,
-    pub lan_transparent_gateway: bool,
-    pub mesh_and_tailscale: bool,
-    pub reality_server_mode: bool,
+    pub nodus_mesh_deployment: bool,
+    pub join_qr: bool,
+    pub official_tailnet_deployment: bool,
 }
 
-/// `nodus version` 返回的完整版本与构建溯源信息。
-#[derive(Clone, Debug, Serialize)]
+/// Core 协议返回的只读配置摘要；不承担配置解析或业务校验。
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CoreConfigSummary {
+    pub mode: String,
+    pub port: u16,
+    pub system_proxy_enabled: bool,
+    pub system_proxy_port: u16,
+    pub lan_share_enabled: bool,
+    pub lan_share_port: u16,
+    pub node_count: usize,
+    pub rule_count: usize,
+    pub rule_provider_count: usize,
+    pub dns_enabled: bool,
+    pub dns_timeout_seconds: u64,
+    pub geoip_enabled: bool,
+    pub tun_requested: bool,
+    pub tun_dns_hijack: bool,
+    pub tun_dns_hijack_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite_warning: Option<Value>,
+}
+/// CLI 版本与实际子进程握手取得的 Core 构建信息。
+#[derive(Debug, Serialize, Deserialize)]
 pub struct VersionReport {
-    pub cli_name: &'static str,
-    pub cli_version: &'static str,
-    pub core_version: &'static str,
+    pub cli_name: String,
+    pub cli_version: String,
+    pub core_version: String,
     pub core_abi_version: u32,
     pub core_capability_bits: u64,
-    pub core_source_commit: Option<&'static str>,
+    pub core_source_commit: Option<String>,
     pub core_source_dirty: Option<bool>,
-    pub core_build_id: &'static str,
-    pub target_triple: &'static str,
-    pub build_profile: &'static str,
-    pub architecture: &'static str,
-    pub host_os: &'static str,
-    pub stage: &'static str,
+    pub core_build_id: String,
+    pub target_triple: String,
+    pub build_profile: String,
+    pub architecture: String,
+    pub host_os: String,
+    pub stage: String,
     pub capabilities: PlatformCapabilities,
 }
-
-/// 采集当前 CLI 与锁定 Core 的真实版本与能力矩阵。
-pub fn version_report() -> VersionReport {
-    let CoreBuildInfo {
-        core_version,
-        source_commit,
-        source_dirty,
-        build_id,
-        target,
-        profile,
-        architecture,
-        abi,
-    } = core_build_info();
-
-    VersionReport {
-        cli_name: env!("CARGO_PKG_NAME"),
-        cli_version: env!("CARGO_PKG_VERSION"),
-        core_version,
-        core_abi_version: abi.max(nodus_core_abi_version()),
-        core_capability_bits: nodus_core_capabilities(),
-        core_source_commit: source_commit,
-        core_source_dirty: source_dirty,
-        core_build_id: build_id,
-        target_triple: target,
-        build_profile: profile,
-        architecture,
-        host_os: std::env::consts::OS,
-        stage: "L0",
-        capabilities: PlatformCapabilities {
-            offline_config_check: true,
-            explicit_memory_budget: true,
-            secret_file_isolation: true,
-            local_tun_takeover: false,
-            lan_transparent_gateway: false,
-            mesh_and_tailscale: false,
-            reality_server_mode: false,
-        },
-    }
+pub fn version_report() -> Result<VersionReport, CliError> {
+    let mut core = CoreProcess::spawn()?;
+    let mut value = core.version.clone();
+    core.close()?;
+    value["cli_name"] = json!(env!("CARGO_PKG_NAME"));
+    value["cli_version"] = json!(env!("CARGO_PKG_VERSION"));
+    value["host_os"] = json!(std::env::consts::OS);
+    value["stage"] = json!("L1");
+    value["capabilities"] = json!(PlatformCapabilities {
+        offline_config_check: true,
+        explicit_memory_budget: true,
+        secret_file_isolation: true,
+        nodus_mesh_deployment: true,
+        join_qr: true,
+        official_tailnet_deployment: true
+    });
+    decode(value)
 }
-
-/// 统一的配置校验与摘要输出（无凭据泄漏，所有校验完全由 Core 执行）。
 #[derive(Debug, Serialize)]
 pub struct ConfigCheckReport {
     pub valid: bool,
@@ -132,169 +113,50 @@ pub struct ConfigCheckReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_summary: Option<CoreConfigSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gateway_summary: Option<GatewaySummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_network_kind: Option<String>,
 }
-
-/// 调用 Core 离线校验指定配置文件并返回无凭据摘要。
-/// 若提供了显式预算，先将预算应用到 Core 根池，再在预算约束下执行解析与语义检查。
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, CliError> {
+    serde_json::from_value(value)
+        .map_err(|_| CliError::protocol_incompatible("core-response", "Core 返回的数据不符合协议"))
+}
+fn config_call(request: Value) -> Result<Value, CliError> {
+    core_process::once(request).map_err(|mut error| {
+        error.phase = "config-check".into();
+        error
+    })
+}
+/// 文件权限由宿主核验；有界读取、解析与摘要均委派给独立 Core。
 pub fn check_config_file(
     path: &Path,
     kind: ConfigKind,
     budget: Option<&ResourceBudgetConfig>,
 ) -> Result<ConfigCheckReport, CliError> {
-    if let Some(b) = budget {
-        b.apply_to_core()?;
-    }
     let resolved = resolve_authorized_path(path)?;
-    let path_str = resolved
+    let path = resolved
         .to_str()
-        .ok_or_else(|| CliError::usage("配置文件路径不是有效的 UTF-8 字符串"))?
-        .to_string();
-
-    match kind {
-        ConfigKind::Main => {
-            let summary = check_file_all(&path_str)
-                .map_err(|issues| CliError::from_check_issues("config-check", &issues))?;
-            Ok(ConfigCheckReport {
-                valid: true,
-                kind,
-                path: path_str,
-                main_summary: Some(summary),
-                gateway_summary: None,
-                mesh_network_kind: None,
-            })
-        }
-        ConfigKind::Gateway | ConfigKind::Server => {
-            let text = read_file_bounded(&resolved)?;
-            let definition = GatewayDefinition::from_json(&text)
-                .map_err(|err| CliError::from_core_error("config-check", err))?;
-            let summary = definition.summary();
-            Ok(ConfigCheckReport {
-                valid: true,
-                kind,
-                path: path_str,
-                main_summary: None,
-                gateway_summary: Some(summary),
-                mesh_network_kind: None,
-            })
-        }
-        ConfigKind::Mesh => {
-            let text = read_file_bounded(&resolved)?;
-            let profile: TailscaleProfileConfig = serde_json::from_str(&text).map_err(|_| {
-                CliError::from_core_error(
-                    "config-check",
-                    nodus_core::error::Error::ConfigYamlSyntax,
-                )
-            })?;
-            profile
-                .validate()
-                .map_err(|err| CliError::from_core_error("config-check", err))?;
-            Ok(ConfigCheckReport {
-                valid: true,
-                kind,
-                path: path_str,
-                main_summary: None,
-                gateway_summary: None,
-                mesh_network_kind: Some(format!("{:?}", profile.network_kind)),
-            })
-        }
-    }
+        .ok_or_else(|| CliError::usage("配置文件路径不是有效 UTF-8"))?
+        .to_owned();
+    let data = config_call(
+        json!({"op":"check_file","path":path,"kind":kind.as_str(),"memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
+    )?;
+    let (main_summary, mesh_network_kind) = match kind {
+        ConfigKind::Main => (Some(decode(data)?), None),
+        ConfigKind::Mesh => (None, Some(decode(data["mesh_network_kind"].clone())?)),
+    };
+    Ok(ConfigCheckReport {
+        valid: true,
+        kind,
+        path,
+        main_summary,
+        mesh_network_kind,
+    })
 }
-
-/// 直接在内存中经 Core 校验主配置 YAML 文本（供离线校验与单元测试复用）。
+/// 内存 YAML 同样由独立 Core 校验，宿主不复制配置规则。
 pub fn check_main_yaml_str(
     yaml: &str,
     budget: Option<&ResourceBudgetConfig>,
 ) -> Result<CoreConfigSummary, CliError> {
-    if let Some(b) = budget {
-        b.apply_to_core()?;
-    }
-    check_yaml_all(yaml).map_err(|issues| CliError::from_check_issues("config-check", &issues))
-}
-
-/// 经 Core 受预算保护的只读入口读取主配置文本并校验。
-pub fn verify_readable_main_configuration(path: &Path) -> Result<String, CliError> {
-    let resolved = resolve_authorized_path(path)?;
-    let path_str = resolved
-        .to_str()
-        .ok_or_else(|| CliError::usage("配置文件路径不是有效的 UTF-8 字符串"))?;
-    let _text = read_configuration(path_str)
-        .map_err(|err| CliError::from_core_error("config-load", err))?;
-    Ok(path_str.to_string())
-}
-
-fn read_file_bounded(resolved: &Path) -> Result<zeroize::Zeroizing<String>, CliError> {
-    use std::fs::OpenOptions;
-    use std::io::Read;
-    let max_bytes = nodus_core::configuration::MAX_CONFIG_BYTES;
-    let before = std::fs::symlink_metadata(resolved)
-        .map_err(|e| CliError::from_core_error("config-read", e.into()))?;
-    if before.file_type().is_symlink() || !before.is_file() {
-        return Err(CliError::from_core_error(
-            "config-read",
-            nodus_core::error::Error::InvalidInput,
-        ));
-    }
-    if before.len() > max_bytes as u64 {
-        return Err(CliError::from_core_error(
-            "config-read",
-            nodus_core::error::Error::ResourceLimit,
-        ));
-    }
-
-    // 实际打开时附加 O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK（防止符号链接穿透与 FIFO 阻塞），
-    // 并对已打开的句柄复核文件类型、大小及 (dev, ino) 一致性，消除路径检查与打开之间的 TOCTOU 窗口。
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
-        let flags = (OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK).bits();
-        options.custom_flags(flags);
-    }
-
-    let mut file = options
-        .open(resolved)
-        .map_err(|e| CliError::from_core_error("config-read", e.into()))?;
-    let opened = file
-        .metadata()
-        .map_err(|e| CliError::from_core_error("config-read", e.into()))?;
-    if !opened.is_file() {
-        return Err(CliError::from_core_error(
-            "config-read",
-            nodus_core::error::Error::InvalidInput,
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if before.dev() != opened.dev() || before.ino() != opened.ino() {
-            return Err(CliError::from_core_error(
-                "config-read",
-                nodus_core::error::Error::InvalidInput,
-            ));
-        }
-    }
-    if opened.len() > max_bytes as u64 {
-        return Err(CliError::from_core_error(
-            "config-read",
-            nodus_core::error::Error::ResourceLimit,
-        ));
-    }
-
-    let mut content = zeroize::Zeroizing::new(String::new());
-    file.by_ref()
-        .take((max_bytes + 1) as u64)
-        .read_to_string(&mut content)
-        .map_err(|e| CliError::from_core_error("config-read", e.into()))?;
-    if content.len() > max_bytes {
-        return Err(CliError::from_core_error(
-            "config-read",
-            nodus_core::error::Error::ResourceLimit,
-        ));
-    }
-    Ok(content)
+    decode(config_call(
+        json!({"op":"check_yaml","yaml":yaml,"memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
+    )?)
 }

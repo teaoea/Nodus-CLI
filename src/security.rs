@@ -202,7 +202,6 @@ pub fn resolve_authorized_path(raw: &Path) -> Result<PathBuf, CliError> {
     Ok(normalized)
 }
 
-#[cfg(unix)]
 fn current_euid() -> u32 {
     nix::unistd::geteuid().as_raw()
 }
@@ -240,7 +239,6 @@ pub fn verify_private_directory(path: &Path) -> Result<PathBuf, CliError> {
         ));
     }
 
-    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let euid = current_euid();
@@ -297,7 +295,6 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
                 ),
             ));
         }
-        #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let euid = current_euid();
@@ -345,7 +342,6 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
 
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
     {
         use nix::fcntl::OFlag;
         use std::os::unix::fs::OpenOptionsExt;
@@ -373,7 +369,6 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
         ));
     }
 
-    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if before.dev() != opened.dev() || before.ino() != opened.ino() {

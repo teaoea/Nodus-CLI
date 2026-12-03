@@ -1,22 +1,20 @@
-//! `nodus` 命令行解析与执行编排（L0-02）。
+//! `nodus` 命令行解析、结果呈现与本地控制命令分发。
 //!
 //! 职责与不变量：
 //! 1. 解析阶段优先识别 `--json`，一旦识别到有效的 `--json` 请求，后续所有参数错误、密钥拒绝与执行失败
 //!    均严格以 JSON 格式在 stdout 输出，不向 stdout 混入任何人类文本或日志；
 //! 2. 拦截被禁止的明文凭据命令行标志（`--auth-key`、`--private-key`、`--token` 等），返回退出码 `5`；
-//! 3. 帮助信息与可用命令清单仅列出当前阶段已实际落地的命令（`version`、`config check`、`config summary`），
-//!    与《命令行与输出契约》第一.1 条“尚未实现的命令不得出现在可用命令清单中”一致；
-//! 4. 对尚未落地阶段的命令（L1/L2/L3），先完成显式预算、路径与密钥文件权限前置核验，再诚实返回结构化 `Unsupported`（退出码 `7`）。
+//! 3. 仅提供 Mesh 节点部署及必要的宿主控制，当前契约见 CLI.md。
 
 use crate::{
-    budget::{BudgetSource, ConnectionBudget, MemoryBudget, ResourceBudgetConfig},
+    budget::{BudgetSource, MemoryBudget, ResourceBudgetConfig},
+    control::{self, Action},
     core_bridge::{
         ConfigCheckReport, ConfigKind, VersionReport, check_config_file, version_report,
     },
     output::{CliError, ExitCode, write_error, write_success},
     security::{
-        open_verified_secret_file, reject_if_forbidden_secret_flag, resolve_authorized_path,
-        verify_private_directory,
+        reject_if_forbidden_secret_flag, resolve_authorized_path, verify_private_directory,
     },
 };
 use std::{
@@ -68,7 +66,9 @@ impl GlobalOptions {
         if let Some(explicit) = &self.socket {
             return resolve_authorized_path(explicit);
         }
-        #[cfg(unix)]
+        if crate::config_home::installed() {
+            return Ok(Path::new(crate::config_home::INSTALL_DIRECTORY).join("run/nodus.sock"));
+        }
         {
             if nix::unistd::geteuid().is_root() {
                 return Ok(PathBuf::from("/run/nodus/nodus.sock"));
@@ -94,29 +94,44 @@ pub enum Command {
     Help(HelpTopic),
     /// `nodus version` 或 `nodus -V / --version`。
     Version,
-    /// `nodus config check <FILE> [--kind <main|gateway|mesh|server>]`。
-    ConfigCheck { file: PathBuf, kind: ConfigKind },
-    /// `nodus config summary <FILE> [--kind <main|gateway|mesh|server>]`。
-    ConfigSummary { file: PathBuf, kind: ConfigKind },
-    /// `nodus run`（L1 守护进程入口：在 L0 阶段先完整校验 `--config`、`--memory-budget`、`--connection-limit` 及目录权限，再返回 L1 未启用）。
+    /// `nodus config check <FILE> [--kind <main|mesh>]`。
+    ConfigCheck {
+        file: PathBuf,
+        kind: ConfigKind,
+    },
+    /// `nodus config summary <FILE> [--kind <main|mesh>]`。
+    ConfigSummary {
+        file: PathBuf,
+        kind: ConfigKind,
+    },
+    /// 显式初始化宿主管理的主配置。
+    ConfigInit,
+    Deployment {
+        name: String,
+        args: Vec<String>,
+    },
+    /// 将私有入网配置导出为 SVG 二维码。
+    JoinQr {
+        input: PathBuf,
+        output: PathBuf,
+    },
+    /// `nodus run` 前台运行用户态 Core 守护实例，退出前确认关闭。
     Run {
         config: PathBuf,
-        budget: ResourceBudgetConfig,
+        budget: Option<ResourceBudgetConfig>,
         log_dir: Option<PathBuf>,
         state_dir: Option<PathBuf>,
-        enable_tun: bool,
+        mesh_bootstrap: Option<PathBuf>,
     },
-    /// 后续阶段（L1 / L2 / L3）已规划但当前 L0 尚未实现的子命令（完成参数与密钥文件权限前置检查后返回 `Unsupported` 退出码 `7`）。
-    PlannedStageCommand {
-        command_path: String,
-        stage: &'static str,
-        secret_files_to_verify: Vec<PathBuf>,
-        secret_dirs_to_verify: Vec<PathBuf>,
-    },
+    /// 连接已运行的本地守护实例。
+    Control(Action),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HelpTopic {
+    Tailnet,
+    Invite,
+    JoinQr,
     Root,
     Version,
     Config,
@@ -135,7 +150,9 @@ enum OptionScope {
     ConfigAction,
     OfflineConfig,
     Run,
-    Planned,
+    ControlGroup(&'static str),
+    ControlAction(&'static str, &'static str),
+    Deployment,
     Other,
 }
 
@@ -144,8 +161,8 @@ impl OptionScope {
         match command {
             "config" => Self::ConfigAction,
             "run" | "daemon" => Self::Run,
-            "stop" | "status" | "proxy" | "route" | "node" | "conn" | "dns" | "mesh" | "logs"
-            | "diag" | "tun" | "gateway" | "device" | "mitm" | "server" => Self::Planned,
+            "mesh" => Self::ControlGroup("mesh"),
+            "tailnet" | "invite" => Self::Deployment,
             _ => Self::Other,
         }
     }
@@ -159,31 +176,15 @@ impl OptionScope {
             return true;
         }
         match self {
-            Self::Root => matches!(
-                flag,
-                "--config" | "--timeout" | "--memory-budget" | "--connection-limit"
-            ),
-            Self::OfflineConfig => matches!(
-                flag,
-                "--kind" | "--config" | "--memory-budget" | "--connection-limit"
-            ),
+            Self::Root => matches!(flag, "--config" | "--timeout" | "--memory-budget"),
+            Self::OfflineConfig => matches!(flag, "--kind" | "--config" | "--memory-budget"),
             Self::Run => matches!(
                 flag,
-                "--config" | "--memory-budget" | "--connection-limit" | "--log-dir" | "--state-dir"
+                "--config" | "--memory-budget" | "--log-dir" | "--state-dir" | "--mesh-bootstrap"
             ),
-            // 规划命令仅识别当前已执行前置检查的选项。
-            Self::Planned => matches!(
-                flag,
-                "--key-file"
-                    | "--auth-key-file"
-                    | "--token-file"
-                    | "--cert-file"
-                    | "--key-dir"
-                    | "--log-dir"
-                    | "--state-dir"
-                    | "--memory-budget"
-            ),
-            Self::ConfigAction | Self::Other => false,
+            Self::ControlAction(group, action) => control::takes_value(group, action, flag),
+            Self::Deployment => crate::deployment::takes_value(flag),
+            Self::ConfigAction | Self::ControlGroup(_) | Self::Other => false,
         }
     }
 }
@@ -226,6 +227,23 @@ fn scan_options<'a>(
                 OptionScope::ConfigAction if !is_forwarded_global(token) => {
                     scope = match token {
                         "check" | "summary" => OptionScope::OfflineConfig,
+                        "apply" => OptionScope::ControlAction("config", "apply"),
+                        _ => OptionScope::Other,
+                    };
+                }
+                OptionScope::ControlGroup(group) if !is_forwarded_global(token) => {
+                    scope = match token {
+                        "create" | "status" | "down" | "qr" if group == "mesh" => {
+                            OptionScope::ControlAction(
+                                group,
+                                match token {
+                                    "create" => "create",
+                                    "status" => "status",
+                                    "qr" => "qr",
+                                    _ => "down",
+                                },
+                            )
+                        }
                         _ => OptionScope::Other,
                     };
                 }
@@ -317,7 +335,6 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
     }
 
     let mut raw_memory_budget: Option<String> = None;
-    let mut raw_conn_limit: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut subcommand_args: Vec<String> = Vec::new();
     let mut in_subcommand = false;
@@ -400,11 +417,6 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 raw_memory_budget = Some(val);
                 i += 1;
             }
-            "--connection-limit" => {
-                let val = next_flag_value(args, &mut i, "--connection-limit")?;
-                raw_conn_limit = Some(val);
-                i += 1;
-            }
             _ if token.starts_with("--socket=") => {
                 let val = &token["--socket=".len()..];
                 if val.trim().is_empty() {
@@ -429,11 +441,6 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             _ if token.starts_with("--memory-budget=") => {
                 let val = &token["--memory-budget=".len()..];
                 raw_memory_budget = Some(val.to_string());
-                i += 1;
-            }
-            _ if token.starts_with("--connection-limit=") => {
-                let val = &token["--connection-limit=".len()..];
-                raw_conn_limit = Some(val.to_string());
                 i += 1;
             }
             _ if token.starts_with('-') => {
@@ -487,7 +494,6 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 global.socket = Some(resolve_authorized_path(Path::new(&value))?);
             }
             "--memory-budget" if scope.accepts_local_budget() => raw_memory_budget = Some(value()?),
-            "--connection-limit" if scope.accepts_local_budget() => raw_conn_limit = Some(value()?),
             _ => continue,
         }
         filtered_sub_args.extend_from_slice(&subcommand_args[pending..index]);
@@ -503,15 +509,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
 
     if let Some(ref mem_raw) = raw_memory_budget {
         let mem = MemoryBudget::parse(mem_raw, BudgetSource::CliFlag)?;
-        let conn = match raw_conn_limit.as_deref() {
-            Some(c) => Some(ConnectionBudget::parse(c, BudgetSource::CliFlag)?),
-            None => None,
-        };
-        global.memory_budget = Some(ResourceBudgetConfig::new(mem, conn));
-    } else if raw_conn_limit.is_some() {
-        return Err(CliError::invalid_budget(
-            "指定 `--connection-limit` 时必须同时提供显式 `--memory-budget <SIZE>`",
-        ));
+        global.memory_budget = Some(ResourceBudgetConfig::new(mem));
     }
 
     if top_level_help {
@@ -519,6 +517,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             None | Some("help") => HelpTopic::Root,
             Some("version") => HelpTopic::Version,
             Some("config") => HelpTopic::Config,
+            Some("tailnet") => HelpTopic::Tailnet,
+            Some("invite") => HelpTopic::Invite,
+            Some("qr") => HelpTopic::JoinQr,
             Some(other) => {
                 return Err(CliError::usage(format!(
                     "未知的帮助主题 `{other}`（使用 `nodus --help` 查看可用命令）"
@@ -553,12 +554,53 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
         "help" => parse_help_subcommand(&filtered_sub_args, None)?,
         "version" => parse_version_subcommand(&filtered_sub_args)?,
         "config" => parse_config_subcommand(&global, &filtered_sub_args)?,
+        "tailnet" | "invite"
+            if filtered_sub_args.len() == 1
+                && matches!(filtered_sub_args[0].as_str(), "-h" | "--help") =>
+        {
+            Command::Help(if subcmd == "tailnet" {
+                HelpTopic::Tailnet
+            } else {
+                HelpTopic::Invite
+            })
+        }
+        "mesh"
+            if filtered_sub_args.len() == 2
+                && filtered_sub_args[0] == "qr"
+                && matches!(filtered_sub_args[1].as_str(), "-h" | "--help") =>
+        {
+            Command::Help(HelpTopic::JoinQr)
+        }
+        "tailnet" | "invite" => Command::Deployment {
+            name: subcmd.clone(),
+            args: filtered_sub_args.clone(),
+        },
         "run" | "daemon" => parse_run_subcommand(&global, &filtered_sub_args)?,
-        "stop" | "status" | "proxy" | "route" | "node" | "conn" | "dns" | "mesh" | "logs"
-        | "diag" => parse_planned_subcommand(subcmd, "L1", &filtered_sub_args)?,
-        "tun" => parse_planned_subcommand(subcmd, "L2", &filtered_sub_args)?,
-        "gateway" | "device" | "mitm" | "server" => {
-            parse_planned_subcommand(subcmd, "L3", &filtered_sub_args)?
+        "mesh" if filtered_sub_args.first().is_some_and(|s| s == "qr") => {
+            let mut input = None;
+            let mut output = None;
+            let mut i = 1;
+            while i < filtered_sub_args.len() {
+                let flag = &filtered_sub_args[i];
+                let value = next_flag_value(&filtered_sub_args, &mut i, flag)?;
+                match flag.as_str() {
+                    "--input" => input = Some(resolve_authorized_path(Path::new(&value))?),
+                    "--output" => output = Some(resolve_authorized_path(Path::new(&value))?),
+                    _ => return Err(CliError::usage("mesh qr 只接受 --input 与 --output")),
+                }
+                i += 1;
+            }
+            Command::JoinQr {
+                input: input.ok_or_else(|| CliError::usage("缺少 --input"))?,
+                output: output.ok_or_else(|| CliError::usage("缺少 --output"))?,
+            }
+        }
+        "stop" | "status" | "mesh" | "logs" | "diag" => {
+            if let Some(action) = control::parse(subcmd, &filtered_sub_args)? {
+                Command::Control(action)
+            } else {
+                return Err(CliError::usage("未知的 Mesh 部署控制命令"));
+            }
         }
         other => {
             return Err(CliError::usage(format!(
@@ -594,6 +636,9 @@ fn parse_help_subcommand(
             "-h" | "--help" if !terminated => {}
             "version" if topic.is_none() => topic = Some(HelpTopic::Version),
             "config" if topic.is_none() => topic = Some(HelpTopic::Config),
+            "tailnet" if topic.is_none() => topic = Some(HelpTopic::Tailnet),
+            "invite" if topic.is_none() => topic = Some(HelpTopic::Invite),
+            "qr" if topic.is_none() => topic = Some(HelpTopic::JoinQr),
             other => {
                 return Err(CliError::usage(format!(
                     "帮助命令收到未知主题或多余参数 `{other}`（可选主题：`version`、`config`）"
@@ -630,14 +675,14 @@ fn parse_version_subcommand(args: &[String]) -> Result<Command, CliError> {
 fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Command, CliError> {
     let Some(first) = args.first() else {
         return Err(CliError::usage(
-            "`nodus config` 缺少子命令（可用子命令：`check`、`summary`；使用 `nodus config --help` 查看帮助）",
+            "`nodus config` 缺少子命令（可用子命令：`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
         ));
     };
 
     let (action, start_idx, mut terminated) = if first == "--" {
         let Some(act) = args.get(1) else {
             return Err(CliError::usage(
-                "`nodus config` 缺少子命令（可用子命令：`check`、`summary`；使用 `nodus config --help` 查看帮助）",
+                "`nodus config` 缺少子命令（可用子命令：`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
             ));
         };
         (act.as_str(), 2usize, true)
@@ -750,14 +795,17 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                 })
             }
         }
-        "apply" | "reload" | "current" => Ok(Command::PlannedStageCommand {
-            command_path: format!("config {action}"),
-            stage: "L1",
-            secret_files_to_verify: Vec::new(),
-            secret_dirs_to_verify: Vec::new(),
-        }),
+        "init" if args.len() == start_idx || (!terminated && args[start_idx..] == ["--"]) => {
+            Ok(Command::ConfigInit)
+        }
+        "init" => Err(CliError::usage(
+            "config init 不接受额外参数，请使用全局 --config 指定路径",
+        )),
+        "apply" | "reload" | "current" => control::parse("config", args)?
+            .map(Command::Control)
+            .ok_or_else(|| CliError::usage("无效的控制配置命令")),
         other => Err(CliError::usage(format!(
-            "`nodus config` 未知子命令 `{other}`（可用子命令：`check`、`summary`）"
+            "`nodus config` 未知子命令 `{other}`（可用子命令：`init`、`check`、`summary`）"
         ))),
     }
 }
@@ -766,7 +814,7 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
     let mut config_path = global.config.clone();
     let mut log_dir: Option<PathBuf> = None;
     let mut state_dir: Option<PathBuf> = None;
-    let mut enable_tun = false;
+    let mut mesh_bootstrap: Option<PathBuf> = None;
     let mut terminated = false;
 
     let mut i = 0;
@@ -822,8 +870,15 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 state_dir = Some(resolve_authorized_path(Path::new(val))?);
                 i += 1;
             }
-            "--enable-tun" => {
-                enable_tun = true;
+            _ if token == "--mesh-bootstrap" || token.starts_with("--mesh-bootstrap=") => {
+                if mesh_bootstrap.is_some() {
+                    return Err(CliError::usage("只能指定一份 `--mesh-bootstrap`"));
+                }
+                let value = match token.strip_prefix("--mesh-bootstrap=") {
+                    Some(value) => value.to_owned(),
+                    None => next_flag_value(args, &mut i, "--mesh-bootstrap")?,
+                };
+                mesh_bootstrap = Some(resolve_authorized_path(Path::new(&value))?);
                 i += 1;
             }
             other => {
@@ -832,93 +887,19 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
         }
     }
 
-    let config = config_path.ok_or_else(|| {
-        CliError::usage("`nodus run` 必须显式指定 `--config <FILE>` 主配置文件路径")
-    })?;
+    let budget = global.memory_budget;
 
-    let budget = global.memory_budget.ok_or_else(|| {
-        CliError::invalid_budget(
-            "`nodus run` 必须显式提供 `--memory-budget <SIZE>`（如 `--memory-budget 64M`，禁止隐式默认无限额度）",
-        )
-    })?;
-
+    if mesh_bootstrap.is_some() && state_dir.is_none() {
+        return Err(CliError::usage(
+            "`--mesh-bootstrap` 需要 `--state-dir` 恢复已部署的节点",
+        ));
+    }
     Ok(Command::Run {
-        config,
+        config: config_path.map_or_else(crate::config_home::default_path, Ok)?,
         budget,
         log_dir,
         state_dir,
-        enable_tun,
-    })
-}
-
-fn parse_planned_subcommand(
-    subcmd: &str,
-    default_stage: &'static str,
-    args: &[String],
-) -> Result<Command, CliError> {
-    let mut secret_files = Vec::new();
-    let mut secret_dirs = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let token = &args[i];
-        match token.as_str() {
-            "--" => break,
-            "--key-file" | "--auth-key-file" | "--token-file" | "--cert-file" => {
-                let flag = token.clone();
-                let val = next_flag_value(args, &mut i, &flag)?;
-                secret_files.push(resolve_authorized_path(Path::new(&val))?);
-                i += 1;
-            }
-            _ if token.starts_with("--key-file=")
-                || token.starts_with("--auth-key-file=")
-                || token.starts_with("--token-file=")
-                || token.starts_with("--cert-file=") =>
-            {
-                let (_, val) = token.split_once('=').unwrap_or(("", ""));
-                secret_files.push(resolve_authorized_path(Path::new(val))?);
-                i += 1;
-            }
-            "--key-dir" | "--log-dir" | "--state-dir" => {
-                let flag = token.clone();
-                let val = next_flag_value(args, &mut i, &flag)?;
-                secret_dirs.push(resolve_authorized_path(Path::new(&val))?);
-                i += 1;
-            }
-            _ if token.starts_with("--key-dir=")
-                || token.starts_with("--log-dir=")
-                || token.starts_with("--state-dir=") =>
-            {
-                let (_, val) = token.split_once('=').unwrap_or(("", ""));
-                secret_dirs.push(resolve_authorized_path(Path::new(val))?);
-                i += 1;
-            }
-            "--memory-budget" => {
-                let val = next_flag_value(args, &mut i, "--memory-budget")?;
-                let _ = MemoryBudget::parse(&val, BudgetSource::CliFlag)?;
-                i += 1;
-            }
-            _ if token.starts_with("--memory-budget=") => {
-                let val = &token["--memory-budget=".len()..];
-                let _ = MemoryBudget::parse(val, BudgetSource::CliFlag)?;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
-        }
-    }
-
-    let action_suffix = args
-        .first()
-        .filter(|a| !a.starts_with('-'))
-        .map(|a| format!(" {a}"))
-        .unwrap_or_default();
-
-    Ok(Command::PlannedStageCommand {
-        command_path: format!("{subcmd}{action_suffix}"),
-        stage: default_stage,
-        secret_files_to_verify: secret_files,
-        secret_dirs_to_verify: secret_dirs,
+        mesh_bootstrap,
     })
 }
 
@@ -987,11 +968,6 @@ fn run_command<W>(
 where
     W: Write,
 {
-    // 若全局显式传入了预算参数，首先向 Core 应用并校验
-    if let Some(ref budget) = inv.global.memory_budget {
-        budget.apply_to_core()?;
-    }
-
     match &inv.command {
         Command::Help(topic) => {
             let text = render_help(*topic);
@@ -1005,6 +981,9 @@ where
                     HelpTopic::Root => "nodus",
                     HelpTopic::Version => "nodus version",
                     HelpTopic::Config => "nodus config",
+                    HelpTopic::Tailnet => "nodus tailnet",
+                    HelpTopic::Invite => "nodus invite",
+                    HelpTopic::JoinQr => "nodus mesh qr",
                 };
                 write_success(
                     stdout,
@@ -1020,12 +999,40 @@ where
             } else {
                 write!(stdout, "{text}")
                     .and_then(|()| stdout.flush())
-                    .map_err(|e| CliError::from_core_error("help-output", e.into()))?;
+                    .map_err(|e| CliError::io("help-output", e))?;
             }
             Ok(())
         }
+        Command::Deployment { name, args } => {
+            let data = if name == "tailnet" {
+                crate::deployment::tailnet(args)?
+            } else {
+                crate::deployment::invite(args)?
+            };
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
+        Command::JoinQr { input, output } => {
+            let result = crate::join_qr::export(input, output)?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data: result,
+                },
+            )
+        }
         Command::Version => {
-            let report = version_report();
+            let report = version_report()?;
             write_success(
                 stdout,
                 json_mode,
@@ -1057,59 +1064,77 @@ where
                 render_config_summary_human,
             )
         }
+        Command::ConfigInit => {
+            let initialized = crate::config_home::initialize(inv.global.config.as_deref())?;
+            write_success(stdout, json_mode, quiet, None, &initialized, |result, _| {
+                format!(
+                    "{}：{}\n",
+                    if result.created {
+                        "已创建配置"
+                    } else {
+                        "已保留配置"
+                    },
+                    result.path.display()
+                )
+            })
+        }
         Command::Run {
             config,
             budget,
             log_dir,
             state_dir,
-            enable_tun,
+            mesh_bootstrap,
         } => {
-            // L0 工程边界：先对显式预算、私有目录权限和主配置文件执行真实 Core 校验，
-            // 确保非法预算、权限过宽目录或错误配置按各自退出码（2 / 5 / 3）拦截；
-            // 前置核验全部通过后，返回守护进程循环将在 L1 阶段启用的 Unsupported (7)。
-            budget.apply_to_core()?;
             if let Some(dir) = log_dir {
                 verify_private_directory(dir)?;
             }
             if let Some(dir) = state_dir {
                 verify_private_directory(dir)?;
             }
-            let _ = check_config_file(config, ConfigKind::Main, Some(budget))?;
-            let stage_note = if *enable_tun { "L2 (Linux TUN)" } else { "L1" };
-            Err(CliError::unsupported(
-                "daemon-run",
-                format!(
-                    "配置与显式预算 ({} B) 校验通过；常驻守护进程与控制 Socket 属于阶段 {stage_note} 待实现能力",
-                    budget.memory.bytes_u64()
-                ),
-            ))
+            {
+                let result = crate::daemon::run(
+                    inv.global.effective_socket_path()?,
+                    inv.global.socket.is_none(),
+                    config,
+                    *budget,
+                    state_dir.as_deref(),
+                    mesh_bootstrap.as_deref(),
+                )?;
+                write_control_result(stdout, json_mode, quiet, result)
+            }
         }
-        Command::PlannedStageCommand {
-            command_path,
-            stage,
-            secret_files_to_verify,
-            secret_dirs_to_verify,
-        } => {
-            // 先执行密钥文件 0600 与私有目录 0700 权限核验（若权限过宽则直接返回退出码 5）
-            for secret_file in secret_files_to_verify {
-                let _ = open_verified_secret_file(secret_file)?;
-            }
-            for secret_dir in secret_dirs_to_verify {
-                let _ = verify_private_directory(secret_dir)?;
-            }
-            Err(CliError::unsupported(
-                "command-dispatch",
-                format!("命令 `nodus {command_path}` 属于阶段 {stage} 能力，当前 L0 阶段尚未启用"),
-            ))
+        Command::Control(action) => {
+            let result = crate::ipc::call(
+                &inv.global.effective_socket_path()?,
+                action,
+                inv.global.timeout,
+            )?;
+            write_control_result(stdout, json_mode, quiet, result)
         }
     }
+}
+
+fn write_control_result<W: Write>(
+    stdout: &mut W,
+    json_mode: bool,
+    quiet: bool,
+    result: crate::ipc::Outcome,
+) -> Result<(), CliError> {
+    write_success(
+        stdout,
+        json_mode,
+        quiet,
+        result.revision,
+        &result.data,
+        |data, _| serde_json::to_string_pretty(data).unwrap_or_default() + "\n",
+    )
 }
 
 fn render_version_human(report: &VersionReport, quiet: bool) -> String {
     if quiet {
         return format!("{} {}\n", report.cli_name, report.cli_version);
     }
-    let commit = report.core_source_commit.unwrap_or("unknown");
+    let commit = report.core_source_commit.as_deref().unwrap_or("unknown");
     let dirty = match report.core_source_dirty {
         Some(true) => " (dirty)",
         Some(false) => " (clean)",
@@ -1120,7 +1145,7 @@ fn render_version_human(report: &VersionReport, quiet: bool) -> String {
          Nodus-Core:      {} (ABI v{}, commit {}{})\n\
          Core Build ID:   {}\n\
          Target / Arch:   {} ({}, {})\n\
-         Capabilities:    0x{:016x} [offline-check={}, budget={}, secret-guard={}]\n",
+         Capabilities:    0x{:016x} [offline-check={}, budget={}, secret-guard={}, mesh-deploy={}]\n",
         report.cli_version,
         report.stage,
         report.core_version,
@@ -1135,6 +1160,7 @@ fn render_version_human(report: &VersionReport, quiet: bool) -> String {
         report.capabilities.offline_config_check,
         report.capabilities.explicit_memory_budget,
         report.capabilities.secret_file_isolation,
+        report.capabilities.nodus_mesh_deployment,
     )
 }
 
@@ -1153,16 +1179,6 @@ fn render_config_check_human(report: &ConfigCheckReport, quiet: bool) -> String 
             s.rule_count,
             s.rule_provider_count,
             if s.dns_enabled { "启用" } else { "关闭" }
-        )
-    } else if let Some(ref g) = report.gateway_summary {
-        format!(
-            "网关配置校验通过 ({}): {}\n  角色: {:?} | 设备数: {} | MTU: {} | DNS 端点数: {}\n",
-            report.kind.as_str(),
-            report.path,
-            g.role,
-            g.device_count,
-            g.mtu,
-            g.dns_endpoint_count
         )
     } else {
         format!("配置校验通过 ({}): {}\n", report.kind.as_str(), report.path)
@@ -1218,7 +1234,7 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
                 "关闭"
             },
         );
-        if let Some(warn) = s.rewrite_warning {
+        if let Some(warn) = &s.rewrite_warning {
             out.push_str(&format!("复写提示:           {warn:?}\n"));
         }
         out
@@ -1230,30 +1246,48 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
 /// 帮助文本（遵循《命令行与输出契约》第一.1 & 第一.2 条：只列出当前已实现的可用命令，并明确说明各参数适用场景）。
 pub fn render_help(topic: HelpTopic) -> &'static str {
     match topic {
+        HelpTopic::Tailnet => {
+            "用法：nodus tailnet install --instance ID --kind tailscale|headscale [--login-server HTTPS] [--tailscale-bin FILE --tailscaled-bin FILE] [--port N]\nnodus tailnet status|start|stop|down|uninstall --instance ID\nnodus tailnet up --instance ID [--auth-key-file FILE]\n需要 root、systemd 和官方同版本 tailscale/tailscaled。各实例使用独立 userspace 网络栈、账号、Socket 与状态；安装不代表已登录。Headscale 可先部署，登录前须安装配置控制服务器。卸载保留身份。\n"
+        }
+        HelpTopic::Invite => {
+            "用法：nodus invite create --id ID --node-id N --ipv4 IP --ipv6 IP --endpoint IP:PORT --expires-in SECONDS --output FILE [--rendezvous IP:PORT] [--listen IP:PORT] [--qr-output SVG]\nnodus invite export --id ID --output FILE [--qr-output SVG] [--rendezvous IP:PORT]\nnodus invite revoke --id ID\n管理已部署的 nodus-coordinator；root 自动以专用账号操作。输出父目录必须为该账号所有的私有目录。--database 和 --coordinator 可指定既有部署路径。登记密钥只写私有配置与二维码，不输出凭据。已绑定配置仅属于原节点。\n"
+        }
+        HelpTopic::JoinQr => {
+            "用法：nodus mesh qr --input PRIVATE_JSON --output PRIVATE_SVG [--json]\n离线读取 App 入网 JSON 或 Core 启动部署 JSON，生成可扫描二维码。输入由调用账号所有且权限为 0600；输出位于该账号的私有目录，不覆盖已有文件。二维码可能包含登记凭据；不包含节点私钥。它不表示节点已入网，也不会跳过 HTTPS 证书验证。\n"
+        }
         HelpTopic::Root => {
-            "Nodus CLI (nodus) — Linux 节点部署与运维\n\
+            "Nodus CLI (nodus) — Linux Mesh 节点部署\n\
              \n\
              用法:\n\
                nodus [全局选项] <子命令> [子命令选项] [参数]\n\
              \n\
-             当前可用子命令 (阶段 L0):\n\
-               config check <FILE> [--kind <main|gateway|mesh|server>]\n\
+             当前可用子命令:\n\
+               config check <FILE> [--kind <main|mesh>]\n\
                                  [离线] 严格校验配置文件语法与语义，定位行列号与错误码\n\
-               config summary <FILE> [--kind <main|gateway|mesh|server>]\n\
+               config summary <FILE> [--kind <main|mesh>]\n\
                                  [离线] 输出无凭据只读配置摘要（节点数、规则数、监听端口、DNS 等）\n\
+               run [--config <FILE>] [--memory-budget <SIZE>] [--state-dir <DIR>] [--mesh-bootstrap <FILE>] 启动用户态实例\n\
+               status | stop     [本地 IPC] 查看状态或停止实例\n\
+               config init       [离线] 创建默认主配置，保留现有文件\n\
+               config current | reload | apply <FILE> [本地 IPC] 管理活动配置\n\
+               mesh create | status | down --network <ID> [本地 IPC] 部署和诊断 Nodus 节点\n\
+               mesh down --network <ID> --purge-identity [本地 IPC] 停用并清除身份\n\
+               tailnet install/status/up/down/start/stop/uninstall --instance <ID> 官方节点部署\n\
+               invite create/export/revoke             节点入网邀请\n\
+               mesh qr --input <FILE> --output <SVG>   导出私有入网二维码\n\
+               logs status | diag export <FILE>       [本地 IPC]\n\
                version           [离线] 查看 CLI 版本、锁定 Core 版本、构建指纹与平台能力矩阵\n\
-               help [version|config] [离线] 显示帮助信息\n\
+               help [version|config|tailnet|invite|qr] [离线] 显示帮助信息\n\
              \n\
              全局选项:\n\
                --config <FILE>           指定配置文件路径（适用于离线 config check/summary 及守护启动）\n\
                --socket <PATH>           指定本地控制 Unix Domain Socket 路径（适用于在线 IPC 命令；显式无效时直接报错）\n\
-               --memory-budget <SIZE>    显式设置 Core 根内存预算（如 64M、256M；守护启动必填，离线校验可选）\n\
-               --connection-limit <N>    接受连接上限正整数（需配合 --memory-budget，活动连接限额属 L1）\n\
+               --memory-budget <SIZE>    显式设置 Core 根内存预算（如 64M、256M；默认不设上限，启动与离线校验均可选）\n\
                --timeout <DURATION>      本地 IPC 控制请求超时（默认 10s，支持 ms/s/m）\n\
                --json                    以稳定机器可读 UTF-8 JSON 格式输出结果或错误\n\
                -q, --quiet               仅输出必要结果或错误（与 --verbose 互斥）\n\
                -v, --verbose             输出附加阶段与诊断摘要，绝不输出密钥（与 --quiet 互斥）\n\
-               -h, --help [version|config] 显示全局或指定主题的帮助信息\n\
+               -h, --help [version|config|tailnet|invite|qr] 显示全局或指定主题的帮助信息\n\
                -V, --version             显示版本信息（顶层选项）\n\
              \n\
              退出码契约:\n\
@@ -1271,8 +1305,10 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
         }
         HelpTopic::Config => {
             "用法:\n\
-               nodus config check <FILE> [--kind <main|gateway|mesh|server>] [--memory-budget <SIZE>] [--connection-limit <N>] [--json]\n\
-               nodus config summary <FILE> [--kind <main|gateway|mesh|server>] [--memory-budget <SIZE>] [--connection-limit <N>] [--json]\n\
+               nodus [--config <FILE>] config init\n\
+               nodus config check <FILE> [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
+               nodus config current | reload | apply <FILE> [--expected-revision <N>]\n\
+               nodus config summary <FILE> [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
              \n\
              说明:\n\
                check    [离线] 调用 Core 严格解析并校验配置；失败返回退出码 3 及精确字段、行列号与 Core 六位错误码。\n\

@@ -1,0 +1,12 @@
+# Mesh 节点宿主配置。不启动本地代理、LAN 共享或系统 TUN 接管。
+mode: rule
+system-proxy:
+  enable: false
+  port: 7890
+lan-share:
+  enable: false
+  port: 7891
+tun:
+  enable: false
+rules:
+  - final,direct

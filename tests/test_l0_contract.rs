@@ -5,11 +5,13 @@
 //!    stdout/stderr 分离、退出码映射与 `--json` 机器输出结构；保留 Core 原始六位错误代码；
 //! 2. L0-03：验证密钥文件 `0600` 权限检查（拒绝 `0644` / `0640` / 符号链接 / 空文件）、私有目录 `0700` 检查、
 //!    禁止命令行直接传凭据标志（返回退出码 `5`）、受控环境变量读取与 `Zeroizing` 脱敏保证；
-//! 3. L0-04：验证显式内存预算（`--memory-budget`）与连接上限（`--connection-limit`）解析、
-//!    拒绝 0 / 负数 / 非法单位 / 溢出，并验证预算真实交付到 `nodus_core` 根池及超限行为。
+//! 3. L0-04：验证显式内存预算（`--memory-budget`）解析、
+//!    拒绝 0 / 负数 / 非法单位 / 溢出，并验证预算真实交付到 独立 Core 根池及超限行为。
+
+#![cfg(target_os = "linux")]
 
 use nodus_cli::{
-    budget::{BudgetSource, ConnectionBudget, MemoryBudget},
+    budget::{BudgetSource, MemoryBudget},
     cli::{execute_cli, parse_cli_args},
     output::{ExitCode, JSON_SCHEMA_VERSION, JsonErrorEnvelope, JsonSuccessEnvelope},
     security::{
@@ -18,7 +20,6 @@ use nodus_cli::{
         verify_private_directory,
     },
 };
-use nodus_core::error::ErrorCode;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -39,7 +40,6 @@ impl TempDirGuard {
         let dir = std::env::temp_dir().join(format!("nodus-cli-test-{prefix}-{pid}-{id}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp test dir");
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
@@ -92,7 +92,11 @@ fn test_l0_01_and_02_version_and_help_contract() {
     assert!(parsed["revision"].is_null());
     assert_eq!(parsed["data"]["cli_name"], "nodus-cli");
     assert_eq!(parsed["data"]["core_version"], "1.0.0-dev");
-    assert_eq!(parsed["data"]["stage"], "L0");
+    assert_eq!(parsed["data"]["stage"], "L1");
+    assert_eq!(
+        parsed["data"]["capabilities"]["nodus_mesh_deployment"],
+        true
+    );
     assert_eq!(parsed["data"]["capabilities"]["offline_config_check"], true);
     assert_eq!(
         parsed["data"]["capabilities"]["explicit_memory_budget"],
@@ -174,16 +178,10 @@ fn test_l0_01_and_02_offline_config_check_and_summary_preserves_core_codes() {
         serde_json::from_str(&stdout).expect("valid config error json");
     assert!(!err_env.ok);
     assert_eq!(err_env.error.exit_code, ExitCode::ConfigInvalid.as_u8());
-    assert_eq!(
-        err_env.error.code,
-        Some(ErrorCode::ConfigListenPortRange.value())
-    );
+    assert_eq!(err_env.error.code, Some(200019));
     assert!(err_env.error.issues.len() >= 2);
     assert_eq!(err_env.error.issues[0].field, "port");
-    assert_eq!(
-        err_env.error.issues[0].code,
-        ErrorCode::ConfigListenPortRange.value()
-    );
+    assert_eq!(err_env.error.issues[0].code, 200019);
     assert_eq!(err_env.error.issues[0].line, Some(1));
 }
 
@@ -209,7 +207,6 @@ fn test_l0_03_secret_file_permissions_and_cli_redline() {
     fs::write(&key_path, "super-secret-private-key-material\n").expect("write secret file");
 
     // 2. 权限过宽（0644）的密钥文件必须被拒绝（退出码 5）
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
@@ -284,26 +281,14 @@ fn test_l0_04_explicit_budget_parsing_and_core_enforcement() {
         assert_eq!(err.exit_code, ExitCode::UsageError);
     }
 
-    // 3. 连接数仅按正整数和平台范围校验，涵盖范围的上下端。
-    for count in ["1".to_string(), usize::MAX.to_string()] {
-        let budget = ConnectionBudget::parse(&count, BudgetSource::CliFlag).expect("数量在范围内");
-        assert_eq!(budget.max_connections.to_string(), count);
-    }
-    for count in ["0", "-1", "18446744073709551616"] {
-        let error = ConnectionBudget::parse(count, BudgetSource::CliFlag).unwrap_err();
-        assert_eq!(error.exit_code, ExitCode::UsageError);
-    }
-
-    // 4. `nodus run` 缺失 `--memory-budget` 时明确返回错误（退出码 2）
+    // 未指定预算时解析成功，并明确保留“未设置上限”。
     let dir = TempDirGuard::new("budget");
     let cfg_path = dir.path().join("router.yaml");
     fs::write(&cfg_path, "rules:\n  - final,direct\n").expect("write cfg");
     let cfg_str = cfg_path.to_str().unwrap();
-
-    let (code, stdout, _stderr) = run_in_memory(&["run", "--config", cfg_str, "--json"]);
-    assert_eq!(code, ExitCode::UsageError);
-    let env: JsonErrorEnvelope = serde_json::from_str(&stdout).expect("missing budget json");
-    assert_eq!(env.error.name, "InvalidBudget");
+    let invocation =
+        nodus_cli::cli::parse_cli_args(&["run".into(), "--config".into(), cfg_str.into()]).unwrap();
+    assert!(invocation.global.memory_budget.is_none());
 
     // 5. 让独立进程接受 16B 根预算，再读取超出预算的有效配置。
     // 核对配置阶段的 Core 原码和配置问题。
@@ -326,7 +311,7 @@ fn test_l0_04_explicit_budget_parsing_and_core_enforcement() {
     assert!(!tiny_err.ok);
     assert_eq!(tiny_err.error.exit_code, 3);
     assert_eq!(tiny_err.error.phase, "config-check");
-    let code = ErrorCode::BudgetPoolExceeded.value();
+    let code = 800011;
     assert_eq!(tiny_err.error.code, Some(code));
     let issue = tiny_err
         .error
@@ -365,20 +350,19 @@ fn test_real_binary_process_invocation() {
     assert_eq!(json["ok"], true);
     assert_eq!(json["data"]["core_version"], "1.0.0-dev");
 
-    // 验证未实现阶段子命令在真实进程入口返回退出码 7 (Unsupported) 及 Core 错误码 100023
+    // 职责外命令已经移除，在真实进程入口返回用法错误。
     let unsupported = ProcessCommand::new(bin)
-        .args(["status", "--json"])
+        .args(["tun", "status", "--json"])
         .output()
-        .expect("spawn nodus status");
-    assert_eq!(unsupported.status.code(), Some(7));
+        .expect("spawn nodus tun status");
+    assert_eq!(unsupported.status.code(), Some(2));
     let err_json: JsonErrorEnvelope =
         serde_json::from_slice(&unsupported.stdout).expect("parse binary error json");
     assert!(!err_json.ok);
-    assert_eq!(err_json.error.exit_code, 7);
-    assert_eq!(err_json.error.code, Some(ErrorCode::Unsupported.value()));
+    assert_eq!(err_json.error.exit_code, 2);
+    assert_eq!(err_json.error.code, None);
 }
 
-#[cfg(unix)]
 #[test]
 fn test_cli_l0_01_non_utf8_os_arguments_no_panic_and_preserves_json_envelope() {
     use std::ffi::OsString;
@@ -423,7 +407,7 @@ fn test_cli_l0_01_non_utf8_os_arguments_no_panic_and_preserves_json_envelope() {
 }
 
 #[test]
-fn test_cli_l0_02_gateway_mesh_server_config_verifies_opened_file() {
+fn mesh_profile_config_verifies_opened_file() {
     let dir = TempDirGuard::new("kind-verify");
 
     // 1. 正常读取并校验 mesh JSON 配置
@@ -445,42 +429,14 @@ fn test_cli_l0_02_gateway_mesh_server_config_verifies_opened_file() {
     assert_eq!(ok_env.data["kind"], "mesh");
     assert_eq!(ok_env.data["mesh_network_kind"], "Headscale");
 
-    // 2. 正常读取并校验 gateway / server JSON 配置（使用 RFC 7748 公开测试向量密钥）
-    let gw_path = dir.path().join("gateway.json");
-    fs::write(
-        &gw_path,
-        r#"{"schema_version":1,"transport":"wireguard","role":"server","endpoint":"127.0.0.1:51820","identity":{"public_key":"hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=","private_key":"dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo="},"devices":[{"id":"device-1","public_key":"3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08=","addresses":["10.90.0.2","fd90::2"],"destinations":["0.0.0.0/0","::/0"]}],"mtu":1500,"dns_endpoints":["10.90.0.1:53","[fd90::1]:53"]}"#,
-    )
-    .expect("write gateway json");
-    let gw_str = gw_path.to_str().unwrap();
-    for kind in ["gateway", "server"] {
-        let (g_code, g_stdout, g_stderr) = run_in_memory(&[
-            "config",
-            "summary",
-            gw_str,
-            "--kind",
-            kind,
-            "--memory-budget",
-            "64M",
-            "--json",
-        ]);
-        assert_eq!(g_code, ExitCode::Success);
-        assert!(g_stderr.is_empty());
-        let g_env: JsonSuccessEnvelope<serde_json::Value> =
-            serde_json::from_str(&g_stdout).expect("valid gateway summary json");
-        assert!(g_env.ok);
-        assert_eq!(g_env.data["kind"], kind);
-        assert_eq!(g_env.data["gateway_summary"]["device_count"], 1);
-    }
-
-    // 3. 拒绝符号链接配置文件（gateway / mesh / server 均在打开前后严格拒绝符号链接与非普通文件）
-    #[cfg(unix)]
+    // 3. 拒绝符号链接配置文件（打开前后严格拒绝符号链接与非普通文件）
     {
         let link_path = dir.path().join("mesh-link.json");
         std::os::unix::fs::symlink(&mesh_path, &link_path).expect("create config symlink");
         let link_str = link_path.to_str().unwrap();
 
-        for kind in ["mesh", "gateway", "server"] {
+        {
+            let kind = "mesh";
             let (l_code, l_stdout, l_stderr) =
                 run_in_memory(&["config", "check", link_str, "--kind", kind, "--json"]);
             assert_ne!(l_code, ExitCode::Success);
@@ -493,7 +449,7 @@ fn test_cli_l0_02_gateway_mesh_server_config_verifies_opened_file() {
         // 4. 拒绝目录或 FIFO 等非普通文件且不阻塞
         let dir_str = dir.path().to_str().unwrap();
         let (d_code, d_stdout, _d_stderr) =
-            run_in_memory(&["config", "check", dir_str, "--kind", "gateway", "--json"]);
+            run_in_memory(&["config", "check", dir_str, "--kind", "mesh", "--json"]);
         assert_ne!(d_code, ExitCode::Success);
         let d_err: JsonErrorEnvelope = serde_json::from_str(&d_stdout).expect("dir reject json");
         assert!(!d_err.ok);
@@ -506,7 +462,7 @@ fn test_cli_l0_02_gateway_mesh_server_config_verifies_opened_file() {
         .expect("create fifo");
         let fifo_str = fifo_path.to_str().unwrap();
         let (f_code, f_stdout, _f_stderr) =
-            run_in_memory(&["config", "check", fifo_str, "--kind", "gateway", "--json"]);
+            run_in_memory(&["config", "check", fifo_str, "--kind", "mesh", "--json"]);
         assert_ne!(f_code, ExitCode::Success);
         let f_err: JsonErrorEnvelope = serde_json::from_str(&f_stdout).expect("fifo reject json");
         assert!(!f_err.ok);
@@ -677,90 +633,117 @@ fn test_cli_l0_04_help_topic_suffix_validation() {
 }
 
 #[test]
-fn test_cli_l0_06_and_07_budget_positions_and_final_values() {
-    let bin = env!("CARGO_BIN_EXE_nodus");
-    let dir = TempDirGuard::new("mixed-budget");
-    let cfg = dir.path().join("router.yaml");
-    fs::write(&cfg, "rules:\n  - final,direct\n").unwrap();
-    let cfg = cfg.to_str().unwrap();
-
-    for (command, success) in [
-        (&["config", "check"][..], 0),
-        (&["config", "summary"][..], 0),
-        (&["run"][..], 7),
-        (&["daemon"][..], 7),
-    ] {
-        for (before, after, count, exit) in [
-            (
-                &["--connection-limit", "1000000"][..],
-                &["--memory-budget=64MiB"][..],
-                Some(1_000_000),
-                success,
-            ),
-            (
-                &["--memory-budget", "64MiB"][..],
-                &["--connection-limit=1000000"][..],
-                Some(1_000_000),
-                success,
-            ),
-            (
-                &["--memory-budget=0", "--connection-limit=1000000"][..],
-                &["--memory-budget", "64MiB"][..],
-                Some(1_000_000),
-                success,
-            ),
-            (
-                &["--memory-budget=64MiB", "--connection-limit=0"][..],
-                &["--connection-limit", "3", "--connection-limit=1000000"][..],
-                Some(1_000_000),
-                success,
-            ),
-            (
-                &["--memory-budget=64MiB", "--connection-limit=1"][..],
-                &["--connection-limit", "0"][..],
-                None,
-                2,
-            ),
-            (
-                &["--memory-budget=64MiB"][..],
-                &["--memory-budget", "0"][..],
-                None,
-                2,
-            ),
-            (&["--connection-limit=1"][..], &[][..], None, 2),
-        ] {
-            let args: Vec<_> = [before, command, &["--config", cfg], after, &["--json"]].concat();
-            let out = ProcessCommand::new(bin).args(&args).output().unwrap();
-            assert_eq!(
-                out.status.code(),
-                Some(exit),
-                "args={args:?}, stdout={}",
-                String::from_utf8_lossy(&out.stdout)
-            );
-            assert!(out.stderr.is_empty(), "args={args:?}");
-            let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(envelope["ok"], exit == 0);
-            if exit != 0 {
-                assert_eq!(envelope["error"]["exit_code"], exit);
-                if exit == 7 {
-                    assert_eq!(envelope["error"]["code"], ErrorCode::Unsupported.value());
-                    assert_eq!(envelope["error"]["phase"], "daemon-run");
-                } else {
-                    assert_eq!(envelope["error"]["name"], "InvalidBudget");
-                    assert_eq!(envelope["error"]["phase"], "budget-validate");
-                }
-            }
-            if let Some(count) = count {
-                let invocation =
-                    parse_cli_args(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
-                        .unwrap();
-                let budget = invocation.global.memory_budget.unwrap();
-                assert_eq!(budget.memory.bytes_u64(), 64 * 1024 * 1024);
-                assert_eq!(
-                    budget.connection_limit.unwrap().max_connections.get(),
-                    count
-                );
-            }
-        }
+fn memory_budget_positions_and_final_values() {
+    let path = TempDirGuard::new("budget-position");
+    let config = path.path().join("main.yaml");
+    fs::write(&config, "tun: {enable: false}\nrules: [final,direct]\n").unwrap();
+    for command in ["check", "summary"] {
+        let args: Vec<String> = [
+            "--memory-budget",
+            "invalid",
+            "config",
+            command,
+            config.to_str().unwrap(),
+            "--memory-budget=64MiB",
+            "--json",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        let invocation = parse_cli_args(&args).unwrap();
+        assert_eq!(
+            invocation.global.memory_budget.unwrap().memory.bytes_u64(),
+            64 * 1024 * 1024
+        );
     }
+}
+
+#[test]
+fn mesh_deployment_rejects_removed_commands_and_config_kinds() {
+    let bin = env!("CARGO_BIN_EXE_nodus");
+    for command in [
+        "proxy", "route", "node", "conn", "dns", "tun", "gateway", "device", "mitm", "server",
+    ] {
+        let out = ProcessCommand::new(bin)
+            .args(["--json", command, "status"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{command}");
+        assert!(out.stderr.is_empty());
+        let error: JsonErrorEnvelope = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(error.error.name, "UsageError");
+    }
+    for kind in ["gateway", "server"] {
+        let out = ProcessCommand::new(bin)
+            .args(["--json", "config", "check", "unused", "--kind", kind])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.is_empty());
+    }
+    for args in [
+        vec!["--connection-limit=1", "version"],
+        vec!["run", "--enable-tun"],
+    ] {
+        let out = ProcessCommand::new(bin)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.is_empty());
+    }
+    // 已移除的操作也不再属于可反序列化的本地控制协议。
+    for operation in [
+        "proxy_start",
+        "route_test",
+        "node_test",
+        "conn_close",
+        "dns_query",
+    ] {
+        assert!(
+            serde_json::from_value::<nodus_cli::control::Action>(
+                serde_json::json!({"operation":operation})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
+    use nodus_cli::core_process::CoreProcess;
+    let mut core = CoreProcess::open(Some(64 * 1024 * 1024)).unwrap();
+    let created = core
+        .request(&serde_json::json!({"operation":"mesh_nodus_create", "network_id":"core-scope"}))
+        .unwrap();
+    for operation in [
+        "proxy_start",
+        "proxy_status",
+        "gateway_start",
+        "vpn_prepare",
+        "tun_open",
+        "dns_query",
+    ] {
+        let error = core
+            .request(&serde_json::json!({"operation":operation}))
+            .unwrap_err();
+        assert_eq!(error.exit_code, ExitCode::Unsupported);
+    }
+    let denied = core.request(&serde_json::json!({"operation":"mesh_network_stop", "network_id":"core-scope", "transaction":1})).unwrap_err();
+    assert_eq!(denied.exit_code, ExitCode::Unsupported);
+    let current = core
+        .request(&serde_json::json!({"operation":"mesh_status", "network_id":"core-scope"}))
+        .unwrap();
+    assert_eq!(
+        current["mesh"]["local_node_public_key"],
+        created["mesh"]["local_node_public_key"]
+    );
+    core.close().unwrap();
+    core.close().unwrap();
+    let error = core
+        .request(&serde_json::json!({"operation":"mesh_status", "network_id":"core-scope"}))
+        .unwrap_err();
+    assert_eq!(error.phase, "core-request");
+    assert!(error.core_code.is_none());
 }

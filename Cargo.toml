@@ -8,7 +8,7 @@ license = "MIT"
 homepage = "https://github.com/teaoea/Nodus-CLI"
 readme = "README.md"
 publish = false
-keywords = ["nodus", "proxy", "linux", "cli", "daemon"]
+keywords = ["nodus", "mesh", "linux", "cli", "daemon"]
 categories = ["command-line-utilities", "network-programming"]
 
 [lib]
@@ -28,12 +28,14 @@ codegen-units = 1
 unsafe_code = "forbid"
 
 [dependencies]
-# 锁定本地 Nodus Core 内核；所有协议、路由、DNS、Mesh、预算与事务语义完全委派给 Core。
-nodus_core = { package = "Nodus-Core", version = "=1.0.0-dev", path = "../Nodus Core" }
-# 复用 Core 已锁定并登记许可的基础序列化、安全擦除与 Unix 平台安全接口。
+# 入网邀请 QR 编码，MIT，无传递依赖。
+qrcodegen = "=1.8.0"
+# CLI 的序列化、安全擦除与平台接口；Core 通过随包二进制调用，不作为 Cargo 源码依赖。
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 zeroize = { version = "=1.9.0", features = ["derive"] }
 
-[target.'cfg(unix)'.dependencies]
-nix = { version = "=0.31.3", default-features = false, features = ["fs", "user"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+# Unix Socket 对端身份由已锁定的 Tokio 安全接口读取。
+tokio = { version = "=1.53.1", default-features = false, features = ["net", "rt", "time"] }
+nix = { version = "=0.31.3", default-features = false, features = ["fs", "poll", "pthread", "signal", "user"] }

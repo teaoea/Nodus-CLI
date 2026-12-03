@@ -8,11 +8,9 @@
 //! 4. 机器模式（`--json`）在 stdout 固定输出一个 UTF-8 JSON 对象（含 `ok`、`schema_version`），
 //!    空集合（`[]`）、真实零值（`0`）与暂不可观测／未启用（`null`）各自独立表达。
 
-use nodus_core::{
-    configuration::{CheckIssue, CheckIssues, SourcePosition},
-    error::{Error as CoreError, ErrorCode, ErrorInfo, ErrorParams},
-};
+use crate::core_process::CoreErrorInfo;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as ErrorParams;
 use std::io::Write;
 
 /// 机器可读 JSON 输出的固定 Schema 版本。
@@ -50,130 +48,6 @@ impl ExitCode {
     pub fn process_exit_code(self) -> std::process::ExitCode {
         std::process::ExitCode::from(self as u8)
     }
-
-    /// 集中定义的 Core `ErrorCode` → `ExitCode` 映射表。
-    /// 保留源 `ErrorCode`，不按数字取模或解析文本；未单独归类的 Core 错误沿显式兜底路径映射至 `CoreError (1)`。
-    pub const fn from_core_code(code: ErrorCode) -> Self {
-        match code {
-            // 能力不支持或协议版本不匹配
-            ErrorCode::Unsupported
-            | ErrorCode::IoUnsupported
-            | ErrorCode::NativeNetworkUnsupported
-            | ErrorCode::HandoffUnsupported
-            | ErrorCode::DebugPlatformUnavailable
-            | ErrorCode::DebugVersionMismatch
-            | ErrorCode::CacheVersionUnsupported => Self::Unsupported,
-
-            // 超时或取消
-            ErrorCode::Cancelled
-            | ErrorCode::HandoffCancelled
-            | ErrorCode::HandoffDeadline
-            | ErrorCode::DnsTimeout
-            | ErrorCode::NetworkTimeout
-            | ErrorCode::VpnPreparationTimeout
-            | ErrorCode::ScriptTimeout
-            | ErrorCode::GeoipDownloadTimeout
-            | ErrorCode::TcpDialTimeout
-            | ErrorCode::ProxyHandshakeTimeout
-            | ErrorCode::TargetTlsHandshakeTimeout
-            | ErrorCode::ResponseReceiveTimeout
-            | ErrorCode::ConnectionReceiveTimeout
-            | ErrorCode::PacketDeliverTimeout
-            | ErrorCode::Http2StreamTimeout
-            | ErrorCode::PublicAddressTimeout
-            | ErrorCode::ProbeOutboundTimeout
-            | ErrorCode::ProbeHandshakeTimeout
-            | ErrorCode::ProbeRequestTimeout
-            | ErrorCode::DebugProofTimeout
-            | ErrorCode::LogDrainTimeout
-            | ErrorCode::LogFileDrainTimeout
-            | ErrorCode::LogFileReconfigureTimeout
-            | ErrorCode::ConfigurationUpdateTransactionCancelled
-            | ErrorCode::ConfigurationPacketsTransactionCancelled
-            | ErrorCode::GatewayLanWorkerCancelled => Self::TimeoutOrCancelled,
-
-            // 权限、信任目录或文件访问边界拒绝
-            ErrorCode::IoPermissionDenied
-            | ErrorCode::LogFileOwner
-            | ErrorCode::LogFilePermissions
-            | ErrorCode::LogFileType
-            | ErrorCode::LogFileAcl
-            | ErrorCode::LogFileDirectoryChanged
-            | ErrorCode::LogFileChanged
-            | ErrorCode::DebugIdentityRejected
-            | ErrorCode::DebugUnauthorized
-            | ErrorCode::DebugAuthenticationFailed
-            | ErrorCode::DebugTrustDirectory
-            | ErrorCode::DebugTrustFile
-            | ErrorCode::IngressPolicyUserMismatch
-            | ErrorCode::IngressHostLockInvalid => Self::PermissionDenied,
-
-            // 配置语法、字段与规则语义校验失败
-            ErrorCode::ConfigYamlSyntax
-            | ErrorCode::ConfigUnknownField
-            | ErrorCode::ConfigDuplicateField
-            | ErrorCode::ConfigUnsupportedVersion
-            | ErrorCode::ConfigTypeMismatch
-            | ErrorCode::ConfigMissingField
-            | ErrorCode::ConfigInvalidValue
-            | ErrorCode::ConfigAnchorForbidden
-            | ErrorCode::ConfigTagForbidden
-            | ErrorCode::ConfigAliasForbidden
-            | ErrorCode::ConfigUnexpectedEvent
-            | ErrorCode::ConfigMultipleDocuments
-            | ErrorCode::ConfigMappingKeyType
-            | ErrorCode::ConfigNodeLimit
-            | ErrorCode::ConfigScalarLimit
-            | ErrorCode::ConfigDepthLimit
-            | ErrorCode::ConfigInputSize
-            | ErrorCode::ConfigCollectionLimit
-            | ErrorCode::ConfigListenPortRange
-            | ErrorCode::ConfigListenPortConflict
-            | ErrorCode::ConfigReservedNodeName
-            | ErrorCode::ConfigDuplicateNodeName
-            | ErrorCode::ConfigRequiredProxyField
-            | ErrorCode::ConfigAddressFamily
-            | ErrorCode::ConfigDuplicateProvider
-            | ErrorCode::ConfigTunMtu
-            | ErrorCode::ConfigTunName
-            | ErrorCode::ConfigMitmHostsMissing
-            | ErrorCode::ConfigUnknownNode
-            | ErrorCode::ConfigNameInvalid
-            | ErrorCode::ConfigScriptName
-            | ErrorCode::ConfigProviderFileName
-            | ErrorCode::ConfigHttpsUrl
-            | ErrorCode::ConfigDailyTime
-            | ErrorCode::ConfigDnsServers
-            | ErrorCode::ConfigDnsEndpoint
-            | ErrorCode::ConfigDnsEcs
-            | ErrorCode::ConfigDnsEcsDuplicateFamily
-            | ErrorCode::ConfigDuplicateHost
-            | ErrorCode::ConfigHostAddresses
-            | ErrorCode::ConfigDnsAddressForbidden
-            | ErrorCode::ConfigProxyCredentials
-            | ErrorCode::ConfigHostPattern
-            | ErrorCode::ConfigDomainRequired
-            | ErrorCode::ConfigUnsupportedProxy
-            | ErrorCode::ConfigUnsupportedProvider
-            | ErrorCode::RuleListEmpty
-            | ErrorCode::RuleFinalMissing
-            | ErrorCode::RuleFinalPosition
-            | ErrorCode::RuleTypeUnknown
-            | ErrorCode::RuleFieldCount
-            | ErrorCode::RuleProcessName
-            | ErrorCode::RuleCountryCode
-            | ErrorCode::RulePortSyntax
-            | ErrorCode::RulePortZero
-            | ErrorCode::RuleProtocolUnknown
-            | ErrorCode::RuleGlobalProtocolAction
-            | ErrorCode::RuleParenthesis
-            | ErrorCode::RuleFieldEmpty
-            | ErrorCode::GatewayInlineRuleInvalid => Self::ConfigInvalid,
-
-            // 显式兜底路径：所有其他已登记 Core 业务、预算、会话与网络错误统一映射至 CoreError (1)
-            _ => Self::CoreError,
-        }
-    }
 }
 
 /// 错误来源分类：区分宿主 CLI 参数／安全检查、本地 IPC 控制通道与 Core 内核错误。
@@ -188,6 +62,7 @@ pub enum ErrorOrigin {
 /// 宿主侧稳定机器错误标识（不与 Core 六位整数错误码混用；当来源为 Core 时，`core_code` 保存原始六位代码）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostErrorName {
+    DeploymentFailed,
     UsageError,
     InvalidBudget,
     InvalidConfig,
@@ -205,6 +80,7 @@ pub enum HostErrorName {
 impl HostErrorName {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::DeploymentFailed => "DeploymentFailed",
             Self::UsageError => "UsageError",
             Self::InvalidBudget => "InvalidBudget",
             Self::InvalidConfig => "InvalidConfig",
@@ -237,30 +113,6 @@ pub struct ConfigIssueView {
     pub params: ErrorParams,
 }
 
-impl ConfigIssueView {
-    pub fn from_core_issue(issue: &CheckIssue) -> Self {
-        let contract = issue.error_info.code.contract();
-        let (line, column, utf16_offset) = match &issue.position {
-            Some(SourcePosition {
-                line,
-                column,
-                utf16_offset,
-            }) => (Some(*line), Some(*column), Some(*utf16_offset)),
-            None => (None, None, None),
-        };
-        Self {
-            code: issue.error_info.code.value(),
-            name: contract.name.to_string(),
-            message: contract.detail.to_string(),
-            field: issue.field.clone(),
-            line,
-            column,
-            utf16_offset,
-            params: issue.error_info.params,
-        }
-    }
-}
-
 /// `CliError` 内部数据体（通过 `Box<CliErrorDetail>` 持有，保持 `Result<T, CliError>` 栈体积紧凑为 8 字节，
 /// 同时允许通过 `Deref` 直接透明访问全部字段）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,7 +121,7 @@ pub struct CliErrorDetail {
     pub origin: ErrorOrigin,
     pub name: String,
     pub message: String,
-    pub phase: &'static str,
+    pub phase: std::borrow::Cow<'static, str>,
     pub core_code: Option<u32>,
     pub core_params: Option<ErrorParams>,
     pub issues: Vec<ConfigIssueView>,
@@ -299,6 +151,22 @@ impl CliError {
         Self(Box::new(detail))
     }
 
+    /// 宿主部署步骤失败，保留阶段和安全原因，不冒充 Core 业务错误码。
+    pub(crate) fn deployment_failed(phase: &'static str, message: impl Into<String>) -> Self {
+        Self::new(CliErrorDetail {
+            exit_code: ExitCode::CoreError,
+            origin: ErrorOrigin::Cli,
+            name: HostErrorName::DeploymentFailed.as_str().into(),
+            message: message.into(),
+            phase: phase.into(),
+            core_code: None,
+            core_params: None,
+            issues: Vec::new(),
+            issues_truncated: false,
+            recovery_hint: None,
+        })
+    }
+
     /// 构造命令行参数或用法错误（退出码 `2`）。
     pub fn usage(message: impl Into<String>) -> Self {
         Self::new(CliErrorDetail {
@@ -306,7 +174,7 @@ impl CliError {
             origin: ErrorOrigin::Cli,
             name: HostErrorName::UsageError.as_str().to_string(),
             message: message.into(),
-            phase: "cli-parse",
+            phase: "cli-parse".into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -322,7 +190,7 @@ impl CliError {
             origin: ErrorOrigin::Cli,
             name: HostErrorName::InvalidBudget.as_str().to_string(),
             message: message.into(),
-            phase: "budget-validate",
+            phase: "budget-validate".into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -338,7 +206,7 @@ impl CliError {
             origin: ErrorOrigin::Cli,
             name: HostErrorName::SecretPolicyRejected.as_str().to_string(),
             message: message.into(),
-            phase,
+            phase: phase.into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -354,7 +222,7 @@ impl CliError {
             origin: ErrorOrigin::Cli,
             name: HostErrorName::PermissionDenied.as_str().to_string(),
             message: message.into(),
-            phase,
+            phase: phase.into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -370,7 +238,7 @@ impl CliError {
             origin: ErrorOrigin::Ipc,
             name: HostErrorName::DaemonUnreachable.as_str().to_string(),
             message: message.into(),
-            phase,
+            phase: phase.into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -386,7 +254,7 @@ impl CliError {
             origin: ErrorOrigin::Ipc,
             name: HostErrorName::ProtocolIncompatible.as_str().to_string(),
             message: message.into(),
-            phase,
+            phase: phase.into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -395,17 +263,72 @@ impl CliError {
         })
     }
 
+    pub(crate) fn ipc_timeout(phase: &'static str) -> Self {
+        let mut error = Self::daemon_unreachable(phase, "本地控制操作超时");
+        error.exit_code = ExitCode::TimeoutOrCancelled;
+        error.name = "TimeoutOrCancelled".into();
+        error
+    }
+
+    pub(crate) fn ipc_unconfirmed() -> Self {
+        let mut error = Self::daemon_unreachable("ipc-reply", "守护进程未确认本次变更结果");
+        error.exit_code = ExitCode::UnconfirmedOutcome;
+        error.name = "UnconfirmedOutcome".into();
+        error.recovery_hint = Some("查询原控制端点的实例状态或活动配置后再决定是否重试".into());
+        error
+    }
+
+    pub(crate) fn from_ipc(body: JsonErrorBody) -> Self {
+        let exit_code = match body.exit_code {
+            2 => ExitCode::UsageError,
+            3 => ExitCode::ConfigInvalid,
+            4 => ExitCode::DaemonUnreachable,
+            5 => ExitCode::PermissionDenied,
+            6 => ExitCode::TimeoutOrCancelled,
+            7 => ExitCode::Unsupported,
+            8 => ExitCode::UnconfirmedOutcome,
+            _ => ExitCode::CoreError,
+        };
+        let phase = match body.phase.as_str() {
+            "config-apply" => "config-apply",
+            "daemon-close" => "daemon-close",
+            "ipc-generation" => "ipc-generation",
+            "diag-export" => "diag-export",
+            "ipc-request" => "ipc-request",
+            _ => "daemon-operation",
+        };
+        Self::new(CliErrorDetail {
+            exit_code,
+            origin: body.origin,
+            name: body.name,
+            message: body.message,
+            phase: phase.into(),
+            core_code: body.code,
+            core_params: body.params,
+            issues: body.issues,
+            issues_truncated: body.issues_truncated,
+            recovery_hint: body.recovery_hint,
+        })
+    }
+
+    /// 同一 nodus 二进制的子进程沿用其错误协议，保留实际失败阶段。
+    pub(crate) fn from_child(body: JsonErrorBody) -> Self {
+        let phase = body.phase.clone();
+        let mut error = Self::from_ipc(body);
+        error.phase = phase.into();
+        error
+    }
+
     /// 构造当前阶段或平台尚不支持的能力错误（退出码 `7`，保留源 Core `Unsupported` 错误码 `100023` 或宿主声明）。
     pub fn unsupported(phase: &'static str, message: impl Into<String>) -> Self {
-        let code = ErrorCode::Unsupported;
         Self::new(CliErrorDetail {
             exit_code: ExitCode::Unsupported,
             origin: ErrorOrigin::Cli,
             name: HostErrorName::Unsupported.as_str().to_string(),
             message: message.into(),
-            phase,
-            core_code: Some(code.value()),
-            core_params: Some(ErrorParams::default()),
+            phase: phase.into(),
+            core_code: None,
+            core_params: Some(serde_json::json!({})),
             issues: Vec::new(),
             issues_truncated: false,
             recovery_hint: None,
@@ -423,7 +346,7 @@ impl CliError {
             origin: ErrorOrigin::Ipc,
             name: HostErrorName::UnconfirmedOutcome.as_str().to_string(),
             message: message.into(),
-            phase,
+            phase: phase.into(),
             core_code: None,
             core_params: None,
             issues: Vec::new(),
@@ -432,89 +355,37 @@ impl CliError {
         })
     }
 
-    /// 从 Core `Error` 构造结构化 CLI 错误，完整保留六位 `ErrorCode` 与 `ErrorParams`。
-    pub fn from_core_error(phase: &'static str, error: CoreError) -> Self {
-        Self::from_core_info(phase, error.public_info(), Some(error.to_string()))
-    }
-
-    /// 从 Core `ErrorInfo` 构造结构化 CLI 错误。
+    /// Core 分类与原始代码由预构建节点进程交付，不在 CLI 重建业务错误表。
     pub fn from_core_info(
         phase: &'static str,
-        info: ErrorInfo,
+        info: CoreErrorInfo,
         message_override: Option<String>,
     ) -> Self {
-        let contract = info.code.contract();
-        let exit_code = ExitCode::from_core_code(info.code);
-        let message = message_override.unwrap_or_else(|| contract.detail.to_string());
+        let exit_code = match info.category.as_str() {
+            "unsupported" => ExitCode::Unsupported,
+            "timeout" => ExitCode::TimeoutOrCancelled,
+            "permission" => ExitCode::PermissionDenied,
+            "configuration" => ExitCode::ConfigInvalid,
+            _ => ExitCode::CoreError,
+        };
         Self::new(CliErrorDetail {
             exit_code,
             origin: ErrorOrigin::Core,
-            name: contract.name.to_string(),
-            message,
-            phase,
-            core_code: Some(info.code.value()),
+            name: info.name,
+            message: message_override.unwrap_or(info.message),
+            phase: phase.into(),
+            core_code: Some(info.code),
             core_params: Some(info.params),
-            issues: Vec::new(),
-            issues_truncated: false,
+            issues: info.issues,
+            issues_truncated: info.issues_truncated,
             recovery_hint: None,
         })
     }
-
-    /// 从 Core `CheckIssues`（批量配置校验诊断）构造结构化 CLI 错误。
-    pub fn from_check_issues(phase: &'static str, check: &CheckIssues) -> Self {
-        let views: Vec<ConfigIssueView> = check
-            .issues
-            .iter()
-            .map(ConfigIssueView::from_core_issue)
-            .collect();
-        if let Some(first) = check.issues.first() {
-            let first_code = first.error_info.code;
-            let contract = first_code.contract();
-            // 若首个错误是文件不存在或权限被拒等 I/O 失败，按对应退出码映射；否则统一归为 ConfigInvalid (3)。
-            let exit_code = if first.field == "$file" {
-                match ExitCode::from_core_code(first_code) {
-                    ExitCode::PermissionDenied => ExitCode::PermissionDenied,
-                    _ => ExitCode::ConfigInvalid,
-                }
-            } else {
-                ExitCode::ConfigInvalid
-            };
-            let loc = match &first.position {
-                Some(pos) => format!("（第 {} 行，第 {} 列）", pos.line, pos.column),
-                None => String::new(),
-            };
-            let message = format!(
-                "配置校验失败：字段 `{}` {}{} [{}]",
-                first.field,
-                loc,
-                contract.detail,
-                first_code.value()
-            );
-            Self::new(CliErrorDetail {
-                exit_code,
-                origin: ErrorOrigin::Core,
-                name: HostErrorName::InvalidConfig.as_str().to_string(),
-                message,
-                phase,
-                core_code: Some(first_code.value()),
-                core_params: Some(first.error_info.params),
-                issues: views,
-                issues_truncated: check.truncated,
-                recovery_hint: None,
-            })
+    pub fn io(phase: &'static str, error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            Self::permission_denied(phase, "文件或输出访问被拒绝")
         } else {
-            Self::new(CliErrorDetail {
-                exit_code: ExitCode::ConfigInvalid,
-                origin: ErrorOrigin::Core,
-                name: HostErrorName::InvalidConfig.as_str().to_string(),
-                message: "配置校验未通过".to_string(),
-                phase,
-                core_code: None,
-                core_params: None,
-                issues: views,
-                issues_truncated: check.truncated,
-                recovery_hint: None,
-            })
+            Self::deployment_failed(phase, format!("I/O 操作失败：{:?}", error.kind()))
         }
     }
 }
@@ -596,7 +467,7 @@ impl JsonErrorEnvelope {
                 phase: err.phase.to_string(),
                 origin: err.origin,
                 exit_code: err.exit_code.as_u8(),
-                params: err.core_params,
+                params: err.core_params.clone(),
                 issues: err.issues.clone(),
                 issues_truncated: err.issues_truncated,
                 recovery_hint: err.recovery_hint.clone(),
@@ -623,29 +494,20 @@ where
     if json_mode {
         let envelope = JsonSuccessEnvelope::new(revision, data);
         let encoded = serde_json::to_string(&envelope).map_err(|_| {
-            CliError::from_core_info(
-                "output-encode",
-                ErrorInfo::new(ErrorCode::SerializationFailed),
-                None,
-            )
+            CliError::deployment_failed("output-encode", "结果编码失败；已提交操作不会因此撤销")
         })?;
-        writeln!(stdout, "{encoded}")
-            .map_err(|e| CliError::from_core_error("output-write", CoreError::from(e)))?;
+        writeln!(stdout, "{encoded}").map_err(|e| CliError::io("output-write", e))?;
     } else {
         let text = human_render(data, quiet);
         if !text.is_empty() {
             if text.ends_with('\n') {
-                write!(stdout, "{text}")
-                    .map_err(|e| CliError::from_core_error("output-write", CoreError::from(e)))?;
+                write!(stdout, "{text}").map_err(|e| CliError::io("output-write", e))?;
             } else {
-                writeln!(stdout, "{text}")
-                    .map_err(|e| CliError::from_core_error("output-write", CoreError::from(e)))?;
+                writeln!(stdout, "{text}").map_err(|e| CliError::io("output-write", e))?;
             }
         }
     }
-    stdout
-        .flush()
-        .map_err(|e| CliError::from_core_error("output-flush", CoreError::from(e)))
+    stdout.flush().map_err(|e| CliError::io("output-flush", e))
 }
 
 /// 渲染错误结果：

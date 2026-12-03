@@ -24,6 +24,5 @@ rustc-ice-*.txt
 #.idea/
 TODO.md
 # Local work reports and verification evidence
-/.local/reports/
-/.local/test-evidence/
+/.local/
 .DS_Store

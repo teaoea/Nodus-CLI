@@ -211,3 +211,41 @@ fn edit(
         },
     }
 }
+
+/// CLI 只读取已授权凭据并原子发布 Core 准备的文档；不实现 Cloudflare HTTP 或配置合并业务。
+pub(crate) fn fetch_tunnel(
+    profile: &Path,
+    name: &str,
+    hostname: &str,
+    account_id: &str,
+    tunnel_id: &str,
+    api_token_file: &Path,
+    timeout_ms: u64,
+) -> Result<Value, CliError> {
+    let api_token = security::read_secret_file_string(api_token_file)?;
+    let mut result = edit(profile, name, |document| {
+        let yaml =
+            zeroize::Zeroizing::new(serde_json::to_string(document).map_err(|_| {
+                CliError::protocol_incompatible("tunnel-prepare", "无法编码私有输入")
+            })?);
+        let prepared = Document(core_process::once(
+            json!({"op":"cloudflare_tunnel_prepare","request":{"profile_yaml":yaml.as_str(),"name":name,"hostname":hostname,"account_id":account_id,"tunnel_id":tunnel_id,"api_token":api_token.expose_str(),"timeout_ms":timeout_ms}}),
+        )?);
+        let candidate = prepared
+            .0
+            .get("profile_yaml")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                CliError::protocol_incompatible("tunnel-prepare", "Core 未返回私有候选配置")
+            })?;
+        let value = serde_json::from_str(candidate).map_err(|_| {
+            CliError::protocol_incompatible("tunnel-prepare", "Core 候选配置编码无效")
+        })?;
+        wipe(document);
+        *document = value;
+        Ok(())
+    })?;
+    result["fetched"] = json!(true);
+    result["persisted"] = json!(true);
+    Ok(result)
+}

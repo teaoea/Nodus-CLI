@@ -106,6 +106,16 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
                 "tunnel-set",
                 "--profile" | "--name" | "--hostname" | "--token-file"
             )
+            | (
+                "mesh",
+                "tunnel-fetch",
+                "--profile"
+                    | "--name"
+                    | "--hostname"
+                    | "--account-id"
+                    | "--tunnel-id"
+                    | "--api-token-file"
+            )
             | ("mesh", "tunnel-disable", "--profile" | "--name")
             | ("mesh", "create", "--profile")
             | ("mesh", "init", "--name" | "--bind" | "--output")

@@ -138,6 +138,7 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 | --- | --- | --- |
 | `mesh init --name NAME --bind IP --output YAML` | 离线 | Core 生成并校验配置，CLI 以0600发布到运行用户私有目录；不覆盖文件；JSON只含profile路径、name、公钥和running=false |
 | `mesh remote-set --profile YAML --name NAME --public-key KEY --domain HOST [--port PORT]` | 离线 | 在同一 YAML 新增或替换同名 remote 节点；固定 WSS，默认端口443；拒绝覆盖 local；完整 Core 校验通过后原子保存 |
+| `mesh tunnel-fetch --profile YAML --name NAME --hostname HOST --account-id ID --tunnel-id UUID --api-token-file FILE` | 单次联网准备及本地保存 | Core 调用官方 API 获取并核验 Token，准备完整私有候选；CLI 原子保存，不应用运行态 |
 | `mesh tunnel-set --profile YAML --name NAME --hostname HOST --token-file FILE` | 离线 | 为已有同名 local 节点配置内建 Cloudflare Tunnel；凭据从当前用户所有的私有文件读取；完整校验后原子保存 |
 | `mesh tunnel-disable --profile YAML --name NAME` | 离线 | 移除指定 local 的 cloudflare_tunnel；保留身份、监听及其他节点 |
 | `mesh create --profile YAML` | IPC变更 | 读取用户所有的0600 YAML，Core确认本机节点启动；data为Core启动回执 |
@@ -285,3 +286,17 @@ HOST 是规范化主机名，不包含 URL scheme、路径或端口；PORT 为1�
 成功 JSON 的 data 包含 profile（绝对路径）、name、changed（磁盘字节是否变化）、applied:false（本命令未应用运行态）。重复相同配置返回 changed:false。命令不自动重启、授权或连接。使用已有 mesh create --profile 或 run --mesh-bootstrap 加载文件；已运行节点须显式 down/create，连接授权另用 mesh peer --allow true；WSS 对端省略 --endpoint，由已固定的 YAML 域名选择，服务端也需固定并授权客户端公钥。
 
 Cloudflare 账号、Tunnel token、域名 DNS 与发布主机名规则需事先配置。本命令不创建 Cloudflare 平台资源、不修改其他 Web 服务，也不证明边缘注册或公网可达。实际 Tunnel 连接由 Core 内建连接器负责。真实 Cloudflare 公网域名验收需对应账号和域名资源。
+
+### Core 自动获取并保存 Tunnel Token
+
+```sh
+nodus mesh tunnel-fetch --profile /private/path/nas.yaml --name nas --hostname nas.example.com --account-id 0123456789abcdef0123456789abcdef --tunnel-id 00112233-4455-6677-8899-aabbccddeeff --api-token-file /private/path/cloudflare-api-token --json
+```
+
+API Token首次由用户授予，文件必须通过当前用户私有凭据检查；不能以明文参数提供。账号和Tunnel必须已存在，具备官方获取接口要求的管理权限。本命令只获取现有Token，不创建Tunnel、DNS或轮换云端秘密；无需cloudflared、curl或额外Cloudflare客户端。
+
+Cloudflare请求、响应验证、Token归属核对及候选YAML合并全部在Core内，App可调用同一mesh_cloudflare_tunnel_prepare命令；CLI只读取授权文件并执行既有私有原子保存。API Token不会写入节点YAML，获得的Tunnel Token保存到已有local.cloudflare_tunnel.token。日常启动和重连复用已保存Token，无需再次获取。
+
+--timeout沿用CLI全局选项，默认10秒，交付Core本次网络请求；Core私有管道仍受既有30秒交换期限约束，指定更长时间不意味着延长管道确认期限。无后台刷新或自动重试。保存成功data新增fetched:true、persisted:true，applied:false；changed继续表示磁盘字节变化。Core只返回候选时persisted:false，不能把获取成功误报为已落盘。失败不删除旧凭据；发布后同步失败按既有UnconfirmedOutcome处理。
+
+新命令继承上述YAML排版规范化、目录互斥、权限、来源文件复核及失败隔离。Core固定官方HTTPS地址且不跟随重定向，禁止自定义API服务或跳过证书校验。原始Core错误码保留，普通输出不含API授权、Tunnel Token或候选正文。

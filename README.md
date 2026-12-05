@@ -170,6 +170,14 @@ nodus mesh remote-set --profile /private/path/client.yaml --name nas --public-ke
 
 文件与凭据仅限当前用户私有访问；编辑保留身份并经 Core 完整校验，返回 applied:false，需显式加载并授权连接。保存规范化 YAML 排版，不保留注释。Cloudflare 账号、Tunnel 与 DNS 需预先配置。命令与失败语义见 [CLI 契约第5节](CLI.md#5-域名节点与内建-cloudflare-tunnel-配置)。`src/mesh_profile_store.rs` 负责私有节点配置生成、受约束编辑与原子发布，协议解析与校验复用 Core 私有管道。
 
+首次提供私有 Cloudflare API 授权后，也可让 Core 自动获取并由 CLI 保存 Tunnel Token：
+
+```sh
+nodus mesh tunnel-fetch --profile /private/path/nas.yaml --name nas --hostname nas.example.com --account-id '<账号ID>' --tunnel-id '<Tunnel UUID>' --api-token-file /private/path/cloudflare-api-token --json
+```
+
+Core统一完成官方API调用、凭据归属和候选配置准备；App也可调用同一Core接口。CLI只负责私有文件操作，不保存API Token到节点YAML。普通启动复用已保存的Tunnel Token。详见[命令契约](CLI.md#core-自动获取并保存-tunnel-token)。
+
 ## 生成入网二维码
 
 将已有私有入网 JSON 转为 SVG：

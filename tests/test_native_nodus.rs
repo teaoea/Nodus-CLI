@@ -489,3 +489,53 @@ fn profile_edit_rejects_links_permissions_and_concurrent_editor() {
     assert_eq!(fs::read(&profile).unwrap(), original);
     assert_eq!(fs::read_dir(&lab.dir).unwrap().count(), 2);
 }
+
+// 自动获取入口只能交付 Core 准备的配置；输入被拒绝时不能修改原身份或输出 API 密钥。
+#[test]
+fn cloudflare_fetch_rejects_invalid_input_without_mutating_profile_or_exposing_credentials() {
+    let lab = Lab::new();
+    let profile = lab.dir.join("nas.yaml");
+    let path = profile.to_str().unwrap();
+    data(lab.cli(&[
+        "mesh",
+        "init",
+        "--name",
+        "nas",
+        "--bind",
+        "127.0.0.1",
+        "--output",
+        path,
+    ]));
+    let original = fs::read(&profile).unwrap();
+    let api = lab.dir.join("api-token");
+    fs::write(&api, "fixture-api-secret").unwrap();
+    fs::set_permissions(&api, fs::Permissions::from_mode(0o600)).unwrap();
+    let invoke = || {
+        lab.cli(&[
+            "mesh",
+            "tunnel-fetch",
+            "--profile",
+            path,
+            "--name",
+            "nas",
+            "--hostname",
+            "nas.example.com",
+            "--account-id",
+            "invalid",
+            "--tunnel-id",
+            "00112233-4455-6677-8899-aabbccddeeff",
+            "--api-token-file",
+            api.to_str().unwrap(),
+        ])
+    };
+    let output = invoke();
+    assert!(!output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["error"]["origin"], "core");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture-api-secret"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-api-secret"));
+    assert_eq!(fs::read(&profile).unwrap(), original);
+    fs::set_permissions(&api, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!invoke().status.success());
+    assert_eq!(fs::read(&profile).unwrap(), original);
+}

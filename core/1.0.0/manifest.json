@@ -8,10 +8,10 @@
   "protocol_version": 1,
   "files": {
     "nodus-core-linux-x86_64-gnu": {
-      "sha256": "b9d9a0eff1e42ca6254c79a3c1a82601c619dee39b34c73e44e1db9844ea3015",
-      "size": 12882208,
+      "sha256": "4809a9d5fc968b0fe70e8799b0891c3e506e80aef5f7507d4c9c95aa99e98310",
+      "size": 13320640,
       "target": "x86_64-unknown-linux-gnu",
-      "source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
+      "source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
@@ -19,7 +19,7 @@
       "verification": {
         "elf_architecture": "passed build.py target validation",
         "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28 per build.py GNU target",
+        "glibc_symbol_strings": "maximum 2.28 per GNU build target",
         "runtime": "not run for this build"
       },
       "third_party_components": [
@@ -238,10 +238,10 @@
       ]
     },
     "nodus-core-linux-arm64-gnu": {
-      "sha256": "27427cd42d2abcc3616f9f9725f8352f975db97fe5ca78f206ce2c6c04413c55",
-      "size": 11669608,
+      "sha256": "0022d55fe4a17d7fbcacd8a523831050241d583343cedd1b99fd6d33a8d3ba40",
+      "size": 12044832,
       "target": "aarch64-unknown-linux-gnu",
-      "source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
+      "source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
@@ -249,23 +249,8 @@
       "verification": {
         "elf_architecture": "passed build.py target validation",
         "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28 per build.py GNU target",
-        "runtime": "Debian 13 arm64: 25 CLI tests and Core stdio passed"
-      },
-      "runtime_build": {
-        "architecture": "aarch64",
-        "build_profile": "release",
-        "core_abi_version": 0,
-        "core_build_id": "c14a11ce74cfab439c5228efdd6369fdded0405c28e690b831a3009922acb6e2",
-        "core_capability_bits": 0,
-        "core_source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
-        "core_source_dirty": true,
-        "core_version": "1.0.0-dev",
-        "target_triple": "aarch64-unknown-linux-gnu",
-        "capabilities": [
-          "mesh-node"
-        ],
-        "protocol_version": 1
+        "glibc_symbol_strings": "maximum 2.28 per GNU build target",
+        "runtime": "Debian13 arm64: 26 CLI regressions and isolated fixed-origin HTTPS fetch/save acceptance passed"
       },
       "third_party_components": [
         "adler2@2.0.1",
@@ -479,7 +464,22 @@
         "zerovec-derive@0.11.6",
         "zerovec@0.11.8",
         "zmij@1.0.23"
-      ]
+      ],
+      "runtime_build": {
+        "architecture": "aarch64",
+        "build_profile": "release",
+        "core_abi_version": 0,
+        "core_build_id": "3e2e3be20f0dc77e375bfa21df5d01fcaa00b2f7da6027ece3453f329614747c",
+        "core_capability_bits": 0,
+        "core_source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
+        "core_source_dirty": true,
+        "core_version": "1.0.0-dev",
+        "target_triple": "aarch64-unknown-linux-gnu",
+        "capabilities": [
+          "mesh-node"
+        ],
+        "protocol_version": 1
+      }
     },
     "LICENSE": {
       "sha256": "40334cf1113d61993a5a188bfa2525178718e77ad44226ed06cc123dec87dcb2"

@@ -139,6 +139,14 @@ pub enum Command {
         hostname: String,
         token_file: PathBuf,
     },
+    MeshTunnelFetch {
+        profile: PathBuf,
+        name: String,
+        hostname: String,
+        account_id: String,
+        tunnel_id: String,
+        api_token_file: PathBuf,
+    },
     MeshTunnelDisable {
         profile: PathBuf,
         name: String,
@@ -619,7 +627,10 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
         }
         "mesh"
             if filtered_sub_args.first().is_some_and(|s| {
-                matches!(s.as_str(), "remote-set" | "tunnel-set" | "tunnel-disable")
+                matches!(
+                    s.as_str(),
+                    "remote-set" | "tunnel-set" | "tunnel-fetch" | "tunnel-disable"
+                )
             }) =>
         {
             parse_mesh_profile_change(&filtered_sub_args)?
@@ -1179,6 +1190,35 @@ where
                 },
             )
         }
+        Command::MeshTunnelFetch {
+            profile,
+            name,
+            hostname,
+            account_id,
+            tunnel_id,
+            api_token_file,
+        } => {
+            let timeout_ms = u64::try_from(inv.global.timeout.as_millis())
+                .map_err(|_| CliError::usage("获取凭据超时无法表示"))?;
+            let data = crate::mesh_profile_store::fetch_tunnel(
+                profile,
+                name,
+                hostname,
+                account_id,
+                tunnel_id,
+                api_token_file,
+                timeout_ms,
+            )?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
         Command::MeshTunnelDisable { profile, name } => {
             let data = crate::mesh_profile_store::configure_tunnel(profile, name, None)?;
             write_control_result(
@@ -1440,6 +1480,7 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                mesh init --name <NAME> --bind <IP> --output <YAML> [离线] 创建独立 Nodus 身份配置\n\
                mesh remote-set --profile <YAML> --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   离线配置远程 WSS 节点\n\
                mesh tunnel-set --profile <YAML> --name <NAME> --hostname <HOST> --token-file <FILE>   离线配置本地内建 Tunnel\n\
+               mesh tunnel-fetch --profile <YAML> --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core 自动获取并保存 Tunnel Token\n\
                mesh tunnel-disable --profile <YAML> --name <NAME>   离线移除本地 Tunnel 配置\n\
                mesh create --profile <YAML> [本地 IPC] 启动节点；返回当前运行句柄\n\
                mesh status | down --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
@@ -1498,6 +1539,14 @@ fn parse_mesh_profile_change(args: &[String]) -> Result<Command, CliError> {
     let allowed: &[&str] = match action {
         "remote-set" => &["--profile", "--name", "--public-key", "--domain", "--port"],
         "tunnel-set" => &["--profile", "--name", "--hostname", "--token-file"],
+        "tunnel-fetch" => &[
+            "--profile",
+            "--name",
+            "--hostname",
+            "--account-id",
+            "--tunnel-id",
+            "--api-token-file",
+        ],
         _ => &["--profile", "--name"],
     };
     let mut values = std::collections::BTreeMap::new();
@@ -1538,6 +1587,14 @@ fn parse_mesh_profile_change(args: &[String]) -> Result<Command, CliError> {
                 port,
             }
         }
+        "tunnel-fetch" => Command::MeshTunnelFetch {
+            profile,
+            name,
+            hostname: required("--hostname")?,
+            account_id: required("--account-id")?,
+            tunnel_id: required("--tunnel-id")?,
+            api_token_file: resolve_authorized_path(Path::new(&required("--api-token-file")?))?,
+        },
         "tunnel-set" => Command::MeshTunnelSet {
             profile,
             name,

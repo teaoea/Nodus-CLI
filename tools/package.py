@@ -29,8 +29,8 @@ def validate_core_resources(root, arch):
         raise ValueError('缺少随附 Core 的第三方许可清单')
     if len(set(components)) != len(components):
         raise ValueError('Core 第三方组件清单重复')
-    if (root / 'notices').is_symlink():
-        raise ValueError('notices 必须为实际目录')
+    if (root / 'licence').is_symlink():
+        raise ValueError('licence 必须为实际目录')
     for identity in components:
         component = inventory.get(identity)
         if not isinstance(component, dict) or identity != component.get('name', '') + '@' + component.get('version', ''):
@@ -40,11 +40,11 @@ def validate_core_resources(root, arch):
             raise ValueError('Core 组件缺少许可原文：' + identity)
         for filename, expected in files.items():
             relative = Path(filename)
-            prefix = ('notices', component['name'] + '-' + component['version'])
+            prefix = ('licence', component['name'] + '-' + component['version'])
             if relative.is_absolute() or '..' in relative.parts or relative.parts[:2] != prefix:
                 raise ValueError('Core 许可路径越界：' + filename)
             source = root / relative
-            if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((root / 'notices').resolve()):
+            if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((root / 'licence').resolve()):
                 raise ValueError('Core 许可原文缺失或路径无效：' + filename)
             if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
                 raise ValueError('Core 许可原文与清单不一致：' + filename)
@@ -95,7 +95,7 @@ def main():
             shutil.copy2(ROOT / 'tools' / filename, bundle / 'tools' / filename)
         for filename in ['LICENSE', 'LICESE.md', 'README.md', 'CLI.md']:
             shutil.copy2(ROOT / filename, bundle / filename)
-        shutil.copytree(ROOT / 'notices', bundle / 'notices')
+        shutil.copytree(ROOT / 'licence', bundle / 'licence')
         # 复制后再次核对实际包内容，不能仅验证开发目录或 Core 自身 MIT 文件。
         validate_core_resources(bundle, args.arch)
         output.mkdir(parents=True, exist_ok=False)

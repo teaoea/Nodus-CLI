@@ -265,7 +265,7 @@ python3 tools/package.py --arch x86_64 --output /path/to/new-x86_64-output
 
 本次发布通过 30 项普通 CLI 回归、5 项许可门禁、Clippy、两架构构建与包完整性检查，arm64 已完成本地 Linux 解包运行。两个 CLI 的最高 GLIBC 符号需求为 2.28；x86_64 实际运行、最低内核／glibc 实机以及真实网络互通未作为本次发布验收。
 
-CLI 及随附 Core 自有部分采用 MIT；第三方原文、版权和适用声明保留于 `notices/`，按固定资产清单逐项核验。开发机可单独运行：
+CLI 及随附 Core 自有部分采用 MIT；第三方原文、版权和适用声明保留于 `licence/`，按固定资产清单逐项核验。开发机可单独运行：
 
 ```bash
 python3 tools/package.py --arch arm64 --check-resources

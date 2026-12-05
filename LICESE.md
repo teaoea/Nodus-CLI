@@ -4,7 +4,7 @@
 
 ## 随附 Core 二进制许可
 
-随附的 Nodus Core 最小构建二进制按 **MIT** 许可使用。许可全文与版权声明放在/core/{版本号}/目录内。该目录用于交付二进制、许可文件及版本与校验清单，不包含私有 Core 项目目录或源码。Core 二进制所含第三方组件的许可原文及声明保留于 [notices/](notices/)。
+随附的 Nodus Core 最小构建二进制按 **MIT** 许可使用。许可全文与版权声明放在/core/{版本号}/目录内。该目录用于交付二进制、许可文件及版本与校验清单，不包含私有 Core 项目目录或源码。Core 二进制所含第三方组件的许可原文及声明保留于 [licence/](licence/)。
 
 ## 一、Nodus CLI 直接依赖选用许可登记
 
@@ -19,7 +19,7 @@
 
 ## 二、Nodus CLI 传递依赖选用许可登记
 
-按当前 Linux 构建依赖图登记；所需许可证原文、版权及 NOTICE 保留于 `notices/`。
+按当前 Linux 构建依赖图登记；所需许可证原文、版权及 NOTICE 保留于 `licence/`。
 
 | 组件 | 上游 SPDX 许可表达式 | Nodus-CLI 实际选用许可 | 项目地址 |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@
 | `zeroize_derive` | `Apache-2.0 OR MIT` | `MIT` | [zeroize_derive](https://github.com/RustCrypto/utils) |
 | `zmij` | `MIT` | `MIT` | [zmij](https://github.com/dtolnay/zmij) |
 
-Core 二进制的第三方许可材料随对应版本维护，与 CLI 的 Cargo 依赖登记分别核对。实际构建组件、版本及原文文件的 SHA-256 登记在 [Core 资产清单](core/1.0.0/manifest.json) 的 `third_party` 中；各架构通过 `third_party_components` 关联适用组件。原文及适用的嵌套版权声明存放在 `notices/<组件>-<版本>/`，打包前及复制到包内后均须通过完整性核验。
+Core 二进制的第三方许可材料随对应版本维护，与 CLI 的 Cargo 依赖登记分别核对。实际构建组件、版本及原文文件的 SHA-256 登记在 [Core 资产清单](core/1.0.0/manifest.json) 的 `third_party` 中；各架构通过 `third_party_components` 关联适用组件。原文及适用的嵌套版权声明存放在 `licence/<组件>-<版本>/`，打包前及复制到包内后均须通过完整性核验。
 
 ## 独立 Nodus Core 配套组件补充
 

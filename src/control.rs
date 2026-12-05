@@ -3,6 +3,28 @@ use crate::output::CliError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshLogChannel {
+    Diagnostic,
+    Access,
+}
+impl MeshLogChannel {
+    pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
+        match value {
+            "diagnostic" => Ok(Self::Diagnostic),
+            "access" => Ok(Self::Access),
+            _ => Err(CliError::usage("日志通道只接受 diagnostic 或 access")),
+        }
+    }
+    pub(crate) fn core(self) -> &'static str {
+        match self {
+            Self::Diagnostic => "mesh_diagnostic",
+            Self::Access => "mesh_access",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -15,16 +37,32 @@ pub enum Action {
     },
     ConfigReload,
     MeshCreate {
+        profile: PathBuf,
+    },
+    MeshHandshake {
         network_id: String,
+        public_key: String,
+    },
+    MeshPeer {
+        network_id: String,
+        public_key: String,
+        endpoint: Option<std::net::SocketAddr>,
+        allow: bool,
     },
     MeshStatus {
         network_id: String,
     },
     MeshDown {
         network_id: String,
-        purge_identity: bool,
     },
     LogsStatus,
+    LogsConfigure {
+        channel: MeshLogChannel,
+        enabled: bool,
+    },
+    LogsRead {
+        channel: MeshLogChannel,
+    },
     DiagExport {
         path: PathBuf,
     },
@@ -39,6 +77,10 @@ impl Action {
                 | Self::ConfigReload
                 | Self::MeshCreate { .. }
                 | Self::MeshDown { .. }
+                | Self::MeshPeer { .. }
+                | Self::MeshHandshake { .. }
+                | Self::LogsConfigure { .. }
+                | Self::LogsRead { .. }
                 | Self::DiagExport { .. }
         )
     }
@@ -49,7 +91,21 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
         (command, action, flag),
         ("config", "apply", "--expected-revision")
             | ("mesh", "qr", "--input" | "--output")
-            | ("mesh", "create" | "status" | "down", "--network")
+            | (
+                "mesh",
+                "status" | "down" | "peer" | "handshake",
+                "--network"
+            )
+            | ("mesh", "create", "--profile")
+            | ("mesh", "init", "--name" | "--bind" | "--output")
+            | ("mesh", "peer", "--public-key" | "--endpoint" | "--allow")
+            | ("mesh", "handshake", "--public-key")
+            | (
+                "logs",
+                "enable" | "disable" | "read" | "follow",
+                "--channel"
+            )
+            | ("logs", "follow", "--interval" | "--duration")
     )
 }
 
@@ -71,21 +127,65 @@ pub(crate) fn parse(command: &str, args: &[String]) -> Result<Option<Action>, Cl
             ))?,
             expected_revision: parser.number("--expected-revision")?,
         },
-        ("mesh", Some(action @ ("create" | "status" | "down"))) => {
+        ("mesh", Some("create")) => Action::MeshCreate {
+            profile: crate::security::resolve_authorized_path(&PathBuf::from(
+                parser
+                    .flag("--profile")?
+                    .ok_or_else(|| CliError::usage("缺少 --profile"))?,
+            ))?,
+        },
+        ("mesh", Some(action @ ("status" | "down" | "peer" | "handshake"))) => {
             let network_id = parser
                 .flag("--network")?
-                .ok_or_else(|| CliError::usage("Mesh 命令需要 `--network <ID>`"))?
+                .ok_or_else(|| CliError::usage("缺少 --network（使用 Core 返回的当前运行句柄）"))?
                 .to_owned();
             match action {
-                "create" => Action::MeshCreate { network_id },
-                "status" => Action::MeshStatus { network_id },
-                _ => Action::MeshDown {
+                "handshake" => Action::MeshHandshake {
                     network_id,
-                    purge_identity: parser.switch("--purge-identity"),
+                    public_key: parser
+                        .flag("--public-key")?
+                        .ok_or_else(|| CliError::usage("缺少 --public-key"))?
+                        .to_owned(),
+                },
+                "status" => Action::MeshStatus { network_id },
+                "down" => Action::MeshDown { network_id },
+                _ => Action::MeshPeer {
+                    network_id,
+                    public_key: parser
+                        .flag("--public-key")?
+                        .ok_or_else(|| CliError::usage("缺少 --public-key"))?
+                        .to_owned(),
+                    endpoint: parser
+                        .flag("--endpoint")?
+                        .map(|v| {
+                            v.parse()
+                                .map_err(|_| CliError::usage("endpoint 必须为 IP:端口"))
+                        })
+                        .transpose()?,
+                    allow: parser
+                        .flag("--allow")?
+                        .ok_or_else(|| CliError::usage("缺少 --allow true|false"))?
+                        .parse()
+                        .map_err(|_| CliError::usage("allow 必须为 true|false"))?,
                 },
             }
         }
         ("logs", Some("status")) => Action::LogsStatus,
+        ("logs", Some(action @ ("enable" | "disable" | "read"))) => {
+            let channel = MeshLogChannel::parse(
+                parser
+                    .flag("--channel")?
+                    .ok_or_else(|| CliError::usage("缺少 --channel diagnostic|access"))?,
+            )?;
+            if action == "read" {
+                Action::LogsRead { channel }
+            } else {
+                Action::LogsConfigure {
+                    channel,
+                    enabled: action == "enable",
+                }
+            }
+        }
         ("diag", Some("export")) => Action::DiagExport {
             path: crate::security::resolve_authorized_path(&PathBuf::from(
                 parser.required("输出路径")?,
@@ -102,20 +202,51 @@ pub(crate) fn parse(command: &str, args: &[String]) -> Result<Option<Action>, Cl
     Ok(Some(action))
 }
 
+pub(crate) fn follow_options(
+    args: &[String],
+) -> Result<(MeshLogChannel, Option<String>, Option<String>), CliError> {
+    let mut p = Arguments {
+        args,
+        options: true,
+    };
+    let mut channel = None;
+    let mut interval = None;
+    let mut duration = None;
+    while !p.args.is_empty() {
+        if let Some(value) = p.flag("--channel")? {
+            if channel.is_some() {
+                return Err(CliError::usage("--channel 重复"));
+            }
+            channel = Some(MeshLogChannel::parse(value)?);
+        } else if let Some(value) = p.flag("--interval")? {
+            if interval.is_some() {
+                return Err(CliError::usage("--interval 重复"));
+            }
+            interval = Some(value.to_owned());
+        } else if let Some(value) = p.flag("--duration")? {
+            if duration.is_some() {
+                return Err(CliError::usage("--duration 重复"));
+            }
+            duration = Some(value.to_owned());
+        } else {
+            return Err(CliError::usage(
+                "logs follow 只接受 --channel、--interval、--duration",
+            ));
+        }
+    }
+    Ok((
+        channel.ok_or_else(|| CliError::usage("缺少 --channel"))?,
+        interval,
+        duration,
+    ))
+}
+
 struct Arguments<'a> {
     args: &'a [String],
     options: bool,
 }
 
 impl<'a> Arguments<'a> {
-    fn switch(&mut self, name: &str) -> bool {
-        if self.options && self.args.first().is_some_and(|arg| arg == name) {
-            self.args = &self.args[1..];
-            return true;
-        }
-        false
-    }
-
     fn positional(&mut self) -> Option<&'a str> {
         if self.options && self.args.first().is_some_and(|arg| arg == "--") {
             self.args = &self.args[1..];

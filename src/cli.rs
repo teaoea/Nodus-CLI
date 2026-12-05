@@ -115,12 +115,21 @@ pub enum Command {
         input: PathBuf,
         output: PathBuf,
     },
+    LogFollow {
+        channel: control::MeshLogChannel,
+        interval: Duration,
+        duration: Option<Duration>,
+    },
+    MeshInit {
+        name: String,
+        bind: String,
+        output: PathBuf,
+    },
     /// `nodus run` 前台运行用户态 Core 守护实例，退出前确认关闭。
     Run {
         config: PathBuf,
         budget: Option<ResourceBudgetConfig>,
         log_dir: Option<PathBuf>,
-        state_dir: Option<PathBuf>,
         mesh_bootstrap: Option<PathBuf>,
     },
     /// 连接已运行的本地守护实例。
@@ -162,6 +171,7 @@ impl OptionScope {
             "config" => Self::ConfigAction,
             "run" | "daemon" => Self::Run,
             "mesh" => Self::ControlGroup("mesh"),
+            "logs" => Self::ControlGroup("logs"),
             "tailnet" | "invite" => Self::Deployment,
             _ => Self::Other,
         }
@@ -180,7 +190,7 @@ impl OptionScope {
             Self::OfflineConfig => matches!(flag, "--kind" | "--config" | "--memory-budget"),
             Self::Run => matches!(
                 flag,
-                "--config" | "--memory-budget" | "--log-dir" | "--state-dir" | "--mesh-bootstrap"
+                "--config" | "--memory-budget" | "--log-dir" | "--mesh-bootstrap"
             ),
             Self::ControlAction(group, action) => control::takes_value(group, action, flag),
             Self::Deployment => crate::deployment::takes_value(flag),
@@ -576,6 +586,47 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             args: filtered_sub_args.clone(),
         },
         "run" | "daemon" => parse_run_subcommand(&global, &filtered_sub_args)?,
+        "logs" if filtered_sub_args.first().is_some_and(|s| s == "follow") => {
+            let (channel, interval, duration) = control::follow_options(&filtered_sub_args[1..])?;
+            Command::LogFollow {
+                channel,
+                interval: interval
+                    .map(|v| parse_duration_flag("--interval", &v))
+                    .transpose()?
+                    .unwrap_or(Duration::from_millis(500)),
+                duration: duration
+                    .map(|v| parse_duration_flag("--duration", &v))
+                    .transpose()?,
+            }
+        }
+        "mesh" if filtered_sub_args.first().is_some_and(|s| s == "init") => {
+            let mut name = None;
+            let mut bind = None;
+            let mut output = None;
+            let mut i = 1;
+            while i < filtered_sub_args.len() {
+                let flag = &filtered_sub_args[i];
+                let value = next_flag_value(&filtered_sub_args, &mut i, flag)?;
+                match flag.as_str() {
+                    "--name" if name.is_none() => name = Some(value),
+                    "--bind" if bind.is_none() => bind = Some(value),
+                    "--output" if output.is_none() => {
+                        output = Some(resolve_authorized_path(Path::new(&value))?)
+                    }
+                    _ => {
+                        return Err(CliError::usage(
+                            "mesh init 仅接受唯一的 --name、--bind、--output",
+                        ));
+                    }
+                }
+                i += 1;
+            }
+            Command::MeshInit {
+                name: name.ok_or_else(|| CliError::usage("缺少 --name"))?,
+                bind: bind.ok_or_else(|| CliError::usage("缺少 --bind"))?,
+                output: output.ok_or_else(|| CliError::usage("缺少 --output"))?,
+            }
+        }
         "mesh" if filtered_sub_args.first().is_some_and(|s| s == "qr") => {
             let mut input = None;
             let mut output = None;
@@ -813,7 +864,6 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
 fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Command, CliError> {
     let mut config_path = global.config.clone();
     let mut log_dir: Option<PathBuf> = None;
-    let mut state_dir: Option<PathBuf> = None;
     let mut mesh_bootstrap: Option<PathBuf> = None;
     let mut terminated = false;
 
@@ -860,16 +910,6 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 log_dir = Some(resolve_authorized_path(Path::new(val))?);
                 i += 1;
             }
-            "--state-dir" => {
-                let val = next_flag_value(args, &mut i, "--state-dir")?;
-                state_dir = Some(resolve_authorized_path(Path::new(&val))?);
-                i += 1;
-            }
-            _ if token.starts_with("--state-dir=") => {
-                let val = &token["--state-dir=".len()..];
-                state_dir = Some(resolve_authorized_path(Path::new(val))?);
-                i += 1;
-            }
             _ if token == "--mesh-bootstrap" || token.starts_with("--mesh-bootstrap=") => {
                 if mesh_bootstrap.is_some() {
                     return Err(CliError::usage("只能指定一份 `--mesh-bootstrap`"));
@@ -889,16 +929,10 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
 
     let budget = global.memory_budget;
 
-    if mesh_bootstrap.is_some() && state_dir.is_none() {
-        return Err(CliError::usage(
-            "`--mesh-bootstrap` 需要 `--state-dir` 恢复已部署的节点",
-        ));
-    }
     Ok(Command::Run {
         config: config_path.map_or_else(crate::config_home::default_path, Ok)?,
         budget,
         log_dir,
-        state_dir,
         mesh_bootstrap,
     })
 }
@@ -1031,6 +1065,66 @@ where
                 },
             )
         }
+        Command::LogFollow {
+            channel,
+            interval,
+            duration,
+        } => {
+            let socket = inv.global.effective_socket_path()?;
+            let deadline = duration
+                .map(|d| {
+                    std::time::Instant::now()
+                        .checked_add(d)
+                        .ok_or_else(|| CliError::usage("--duration 超出时钟范围"))
+                })
+                .transpose()?;
+            let mut first = true;
+            loop {
+                let outcome = crate::ipc::call(
+                    &socket,
+                    &Action::LogsRead { channel: *channel },
+                    inv.global.timeout,
+                )?;
+                let enabled = outcome.data["log_batch"]["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| {
+                        CliError::protocol_incompatible("logs-follow", "Core未返回日志通道状态")
+                    })?;
+                let count = outcome.data["log_batch"]["records"]
+                    .as_array()
+                    .ok_or_else(|| {
+                        CliError::protocol_incompatible("logs-follow", "Core未返回事件数组")
+                    })?
+                    .len();
+                if first || count > 0 {
+                    write_control_result(stdout, json_mode, quiet, outcome)?;
+                    first = false;
+                }
+                if !enabled || deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+                    break;
+                }
+                let delay = deadline
+                    .map(|t| {
+                        t.saturating_duration_since(std::time::Instant::now())
+                            .min(*interval)
+                    })
+                    .unwrap_or(*interval);
+                std::thread::sleep(delay);
+            }
+            Ok(())
+        }
+        Command::MeshInit { name, bind, output } => {
+            let data = crate::mesh_profile_store::initialize(name, bind, output)?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
         Command::Version => {
             let report = version_report()?;
             write_success(
@@ -1082,13 +1176,9 @@ where
             config,
             budget,
             log_dir,
-            state_dir,
             mesh_bootstrap,
         } => {
             if let Some(dir) = log_dir {
-                verify_private_directory(dir)?;
-            }
-            if let Some(dir) = state_dir {
                 verify_private_directory(dir)?;
             }
             {
@@ -1097,7 +1187,6 @@ where
                     inv.global.socket.is_none(),
                     config,
                     *budget,
-                    state_dir.as_deref(),
                     mesh_bootstrap.as_deref(),
                 )?;
                 write_control_result(stdout, json_mode, quiet, result)
@@ -1266,16 +1355,21 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                                  [离线] 严格校验配置文件语法与语义，定位行列号与错误码\n\
                config summary <FILE> [--kind <main|mesh>]\n\
                                  [离线] 输出无凭据只读配置摘要（节点数、规则数、监听端口、DNS 等）\n\
-               run [--config <FILE>] [--memory-budget <SIZE>] [--state-dir <DIR>] [--mesh-bootstrap <FILE>] 启动用户态实例\n\
+               run [--config <FILE>] [--memory-budget <SIZE>] [--mesh-bootstrap <FILE>] 启动用户态实例\n\
                status | stop     [本地 IPC] 查看状态或停止实例\n\
                config init       [离线] 创建默认主配置，保留现有文件\n\
                config current | reload | apply <FILE> [本地 IPC] 管理活动配置\n\
-               mesh create | status | down --network <ID> [本地 IPC] 部署和诊断 Nodus 节点\n\
-               mesh down --network <ID> --purge-identity [本地 IPC] 停用并清除身份\n\
+               mesh init --name <NAME> --bind <IP> --output <YAML> [离线] 创建独立 Nodus 身份配置\n\
+               mesh create --profile <YAML> [本地 IPC] 启动节点；返回当前运行句柄\n\
+               mesh status | down --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
+               mesh handshake --network <HANDLE> --public-key <KEY> [本地 IPC] 提交 Core 握手；完成状态另查\n\
+               mesh peer --network <HANDLE> --public-key <KEY> [--endpoint <IP:PORT>] --allow <true|false> 显式授权\n\
                tailnet install/status/up/down/start/stop/uninstall --instance <ID> 官方节点部署\n\
                invite create/export/revoke             节点入网邀请\n\
                mesh qr --input <FILE> --output <SVG>   导出私有入网二维码\n\
-               logs status | diag export <FILE>       [本地 IPC]\n\
+               logs status | enable|disable|read --channel diagnostic|access\n\
+               logs follow --channel diagnostic|access [--interval 500ms] [--duration 10s]\n\
+               diag export <FILE>       [本地 IPC]\n\
                version           [离线] 查看 CLI 版本、锁定 Core 版本、构建指纹与平台能力矩阵\n\
                help [version|config|tailnet|invite|qr] [离线] 显示帮助信息\n\
              \n\

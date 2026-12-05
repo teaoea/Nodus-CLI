@@ -33,7 +33,10 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nodus"));
+        let mut cmd = Command::new(
+            std::env::var_os("NODUS_TEST_CLI")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into()),
+        );
         cmd.args(["--json", "--timeout=1s"])
             .arg("--socket")
             .arg(self.dir.join("c.sock"));
@@ -60,9 +63,6 @@ impl Fixture {
             } else {
                 vec!["--memory-budget=64MiB"]
             });
-        if persistent {
-            command.arg("--state-dir").arg(&self.dir);
-        }
         self.child = Some(
             command
                 .stdout(Stdio::piped())
@@ -87,61 +87,6 @@ impl Fixture {
             thread::sleep(Duration::from_millis(20));
         }
     }
-}
-
-#[test]
-fn persistent_mesh_identity_restores_after_restart_and_down_preserves_it() {
-    let mut fixture = Fixture::new();
-    let config = "tun: {enable: false}\nrules:\n  - final,direct\n";
-    let create = ["mesh", "create", "--network", "persist"];
-    let status = ["mesh", "status", "--network", "persist"];
-    let down = ["mesh", "down", "--network", "persist"];
-    let started = fixture.start_with_state(config, true);
-    assert!(started["data"]["root_memory_budget_bytes"].is_null());
-    let created = envelope(&fixture.call(&create), 0);
-    let file = fixture.dir.join("mesh-persist.identity-v1");
-    let meta = fs::symlink_metadata(&file).unwrap();
-    let inactive = file.with_extension("identity-v1-inactive");
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-    assert_eq!(meta.len(), 64);
-
-    envelope(&fixture.call(&["stop"]), 0);
-    assert!(fixture.child.take().unwrap().wait().unwrap().success());
-    fixture.start_with_state(config, true);
-    let restored = envelope(&fixture.call(&status), 0);
-    assert_eq!(
-        restored["data"]["local_node_public_key"],
-        created["data"]["local_node_public_key"]
-    );
-    assert!(!fixture.call(&create).status.success());
-    envelope(&fixture.call(&down), 0);
-    assert!(!file.exists());
-    assert_eq!(
-        fs::metadata(&inactive).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    envelope(&fixture.call(&["stop"]), 0);
-    assert!(fixture.child.take().unwrap().wait().unwrap().success());
-    fixture.start_with_state(config, true);
-    assert!(!fixture.call(&status).status.success());
-    let reactivated = envelope(&fixture.call(&create), 0);
-    assert_eq!(
-        reactivated["data"]["local_node_public_key"],
-        created["data"]["local_node_public_key"]
-    );
-    envelope(&fixture.call(&down), 0);
-    let purged = envelope(
-        &fixture.call(&["mesh", "down", "--network", "persist", "--purge-identity"]),
-        0,
-    );
-    assert_eq!(purged["data"]["identity_purged"], true);
-    assert!(!inactive.exists());
-    let replaced = envelope(&fixture.call(&create), 0);
-    assert_ne!(
-        replaced["data"]["local_node_public_key"],
-        created["data"]["local_node_public_key"]
-    );
-    envelope(&fixture.call(&["stop"]), 0);
 }
 
 impl Drop for Fixture {
@@ -169,49 +114,6 @@ fn envelope(output: &Output, code: i32) -> Value {
         assert_eq!(value["error"]["exit_code"], code);
     }
     value
-}
-
-#[test]
-fn daemon_creates_queries_and_removes_a_nodus_node_without_exposing_keys() {
-    let mut fixture = Fixture::new();
-    envelope(&fixture.call(&["mesh", "create"]), 2);
-    envelope(&fixture.call(&["mesh", "create", "--network", "lab"]), 4);
-    let initial = fixture.start("tun: {enable: false}\nrules:\n  - final,direct\n");
-
-    let create = ["mesh", "create", "--network", "lab"];
-    let status = ["mesh", "status", "--network=lab"];
-    let down = ["mesh", "down", "--network", "lab"];
-    let created = envelope(&fixture.call(&create), 0);
-    assert_eq!(created["revision"], initial["revision"]);
-    let state = &created["data"];
-    assert_eq!(state["network_id"], "lab");
-    assert_eq!(state["network_kind"], "nodus-self-hosted");
-    assert_eq!(state["active_peer_count"], 0);
-    assert_eq!(state["peers"], serde_json::json!([]));
-    let key = state["local_node_public_key"].as_str().unwrap();
-    assert_eq!(key.strip_prefix("nodekey:").unwrap().len(), 64);
-    assert!(!created.to_string().contains("private_key"));
-    assert!(!fixture.call(&create).status.success());
-    let queried = envelope(&fixture.call(&status), 0);
-    for field in [
-        "network_id",
-        "network_kind",
-        "local_node_public_key",
-        "authority_generation",
-        "active_peer_count",
-        "peers",
-    ] {
-        assert_eq!(queried["data"][field], state[field], "{field}");
-    }
-
-    assert_eq!(
-        envelope(&fixture.call(&down), 0)["data"]["network_id"],
-        "lab"
-    );
-    assert!(!fixture.call(&status).status.success());
-    let recreated = envelope(&fixture.call(&create), 0);
-    assert_ne!(recreated["data"]["local_node_public_key"], key);
-    envelope(&fixture.call(&["stop"]), 0);
 }
 
 #[test]
@@ -360,7 +262,25 @@ fn explicit_config_init_preserves_existing_file() {
 fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
     let mut fixture = Fixture::new();
     let initial = fixture.start_with_state(include_str!("../src/default_config.yaml"), true);
-    let created = envelope(&fixture.call(&["mesh", "create", "--network", "scope"]), 0);
+    let profile = fixture.dir.join("scope.yaml");
+    envelope(
+        &fixture.call(&[
+            "mesh",
+            "init",
+            "--name",
+            "scope",
+            "--bind",
+            "127.0.0.1",
+            "--output",
+            profile.to_str().unwrap(),
+        ]),
+        0,
+    );
+    let created = envelope(
+        &fixture.call(&["mesh", "create", "--profile", profile.to_str().unwrap()]),
+        0,
+    );
+    let handle = created["data"]["network_id"].as_str().unwrap();
     for section in ["system-proxy", "lan-share", "tun"] {
         let candidate = fixture.dir.join("rejected.yaml");
         // 明确先完成对旧内容的离线预检，再原子替换；实际提交必须约束新读取的候选。
@@ -387,8 +307,9 @@ fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
             initial["revision"]
         );
         assert_eq!(
-            envelope(&fixture.call(&["mesh", "status", "--network", "scope"]), 0)["data"]["local_node_public_key"],
-            created["data"]["local_node_public_key"]
+            envelope(&fixture.call(&["mesh", "status", "--network", handle]), 0)["data"]["static_nodus"]
+                ["local_node_public_key"],
+            created["data"]["static_nodus"]["local_node_public_key"]
         );
     }
     envelope(&fixture.call(&["stop"]), 0);
@@ -398,16 +319,20 @@ fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
         .args(["run", "--config"])
         .arg(fixture.dir.join("rejected.yaml"))
         .arg("--memory-budget=64MiB")
-        .arg("--state-dir")
-        .arg(&fixture.dir)
         .output()
         .unwrap();
     envelope(&rejected, 7);
     assert!(!fixture.dir.join("c.sock").exists());
     fixture.start_with_state(include_str!("../src/default_config.yaml"), true);
+    let restarted = envelope(
+        &fixture.call(&["mesh", "create", "--profile", profile.to_str().unwrap()]),
+        0,
+    );
+    let handle = restarted["data"]["network_id"].as_str().unwrap();
     assert_eq!(
-        envelope(&fixture.call(&["mesh", "status", "--network", "scope"]), 0)["data"]["local_node_public_key"],
-        created["data"]["local_node_public_key"]
+        envelope(&fixture.call(&["mesh", "status", "--network", handle]), 0)["data"]["static_nodus"]
+            ["local_node_public_key"],
+        created["data"]["static_nodus"]["local_node_public_key"]
     );
     envelope(&fixture.call(&["stop"]), 0);
     assert!(fixture.child.take().unwrap().wait().unwrap().success());

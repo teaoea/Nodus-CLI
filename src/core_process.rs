@@ -401,24 +401,10 @@ impl CoreProcess {
     pub fn request(&mut self, request: &Value) -> Result<Value, CliError> {
         self.call(json!({"op":"request","request":request}))
     }
-    pub fn register_nodus_identity(
-        &mut self,
-        id: String,
-        identity: &[u8; 64],
-    ) -> Result<Value, CliError> {
-        self.call(json!({"op":"register_identity","network_id":id,"identity":identity.as_slice()}))
-    }
-    pub fn generate_nodus_identity(&mut self) -> Result<Zeroizing<Vec<u8>>, CliError> {
-        let mut value = self.call(json!({"op":"generate_identity"}))?;
-        let bytes = serde_json::from_value(value.take()).map_err(|_| failure("core-identity"));
-        wipe(&mut value);
-        bytes.map(Zeroizing::new)
-    }
-    pub fn start_nodus_from_deployment(&mut self, bytes: &[u8]) -> Result<(), CliError> {
-        let value: Value =
-            serde_json::from_slice(bytes).map_err(|_| CliError::usage("入网配置不是有效 JSON"))?;
-        self.call(json!({"op":"bootstrap","deployment":value}))
-            .map(|_| ())
+    pub fn start_nodus_from_deployment(&mut self, bytes: &[u8]) -> Result<Value, CliError> {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+        self.call(json!({"op":"bootstrap","profile_yaml":text}))
     }
     pub fn close(&mut self) -> Result<(), CliError> {
         match &self.state {
@@ -453,8 +439,11 @@ pub fn once(request: Value) -> Result<Value, CliError> {
     let result = core.call(request);
     let closed = if result.is_ok() { core.close() } else { Ok(()) };
     match result {
-        Ok(data) => {
-            closed?;
+        Ok(mut data) => {
+            if let Err(error) = closed {
+                wipe(&mut data);
+                return Err(error);
+            }
             Ok(data)
         }
         Err(e) => Err(e),

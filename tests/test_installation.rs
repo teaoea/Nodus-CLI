@@ -1,4 +1,5 @@
 //! Linux/systemd 故障集成：通过真实安装脚本验证未发布状态可重试、旧服务恢复需通过 IPC。
+//! 升级夹具同时覆盖迁移缺失时保留原活动节点，以及显式准备 YAML 后恢复预期身份。
 //! 仅在显式 --ignored 下运行；需要隔离 Linux 的 root，所有实例和账号均为本轮独占。
 #![cfg(target_os = "linux")]
 use std::process::Command;

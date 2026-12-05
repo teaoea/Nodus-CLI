@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 BIN = sys.argv[2]
+QUOTED_BIN = shlex.quote(BIN)
 assert os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
 
 def cmd(*args, check=True, env=None):
@@ -99,23 +101,67 @@ def rollback(root):
     for name in ['LICENSE','manifest.json']:(resources/name).chmod(0o644)
     (resources/core_name).chmod(0o755)
     marker=base/'state'/'fail-old'
-    old=root/'old';candidate=root/'candidate';bad=root/'bad'
-    write(old,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run && -e '+str(marker)+' ]]; then sleep 0.2; exit 18; fi; done\nexec '+BIN+' "$@"\n')
-    write(candidate,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run ]]; then exit 19; fi; done\nexec '+BIN+' "$@"\n')
-    write(bad,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run ]]; then touch '+str(marker)+'; exit 19; fi; done\nexec '+BIN+' "$@"\n')
+    old=root/'old';candidate=root/'candidate';bad=root/'bad';healthy=root/'healthy'
+    write(old,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run && -e '+str(marker)+' ]]; then sleep 0.2; exit 18; fi; done\nexec '+QUOTED_BIN+' "$@"\n')
+    write(candidate,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run ]]; then exit 19; fi; done\nexec '+QUOTED_BIN+' "$@"\n')
+    write(bad,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run ]]; then touch '+str(marker)+'; exit 19; fi; done\nexec '+QUOTED_BIN+' "$@"\n')
+    write(healthy,'#!/bin/bash\n# 可正常启动的升级候选；旧实现会用它启动无节点宿主并误报成功。\nexec '+QUOTED_BIN+' "$@"\n')
     def install(binary):return cmd('bash',str(script),'--binary',str(binary),check=False)
     def cli(*args):return cmd('runuser','-u',user,'--','env','NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','--socket',str(base/'run/nodus.sock'),*args)
     try:
         first=install(old);assert first.returncode==0,(first.stdout,first.stderr)
-        cli('mesh','create','--network','review')
-        identity=next((base/'state').glob('*.identity-v1'));before=identity.read_bytes()
+        assert json.loads(cli('status').stdout)['data']['nodes']==[]
+        print('fresh_install_without_node_profile_remains_allowed=PASS',flush=True)
+        identity=base/'state'/'review.yaml'
+        initialized=json.loads(cmd('runuser','-u',user,'--','env','NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','mesh','init','--name','review','--bind','127.0.0.1','--output',str(identity)).stdout)['data']
+        cli('mesh','create','--profile',str(identity))
+        before=identity.read_bytes()
+        legacy=base/'mesh-bootstrap.json'
+        legacy.write_text('{"legacy_deployment_fixture":true}\n');legacy.chmod(0o600)
+        legacy_identity=base/'state'/'review.identity-v1'
+        legacy_identity.write_bytes(b'preserve-legacy-identity');legacy_identity.chmod(0o600)
+        installed_unit=base/unit
+        prior_unit=installed_unit.read_text()
+        # 当前运行实例拥有真实节点。只将磁盘单元改为旧启动依赖，模拟迁移前部署，
+        # 不让新Core读取旧格式。若安装器停服／重启或发布任何候选，下面的PID与资产断言会失败。
+        installed_unit.write_text('\n'.join(line+' --mesh-bootstrap '+str(legacy) if line.startswith('ExecStart=') else line for line in prior_unit.splitlines())+'\n')
+        protected=[base/'nodus',installed_unit,base/'config.yaml',identity,legacy,legacy_identity,
+                   base/'core'/'1.0.0'/core_name,base/'core'/'1.0.0'/'manifest.json']
+        original={str(p):sha(p) for p in protected};original_pid=pid(unit)
+        links={str(p):os.readlink(p) for p in [bin_link,link]}
+        refused=install(healthy)
+        assert refused.returncode!=0 and '尚未完成迁移' in refused.stderr,(refused.stdout,refused.stderr)
+        assert '已启动并启用自启' not in refused.stdout and '正在恢复' not in refused.stderr
+        assert pid(unit)==original_pid and all(sha(Path(p))==value for p,value in original.items())
+        assert all(os.readlink(p)==value for p,value in links.items())
+        assert json.loads(cli('status').stdout)['data']['nodes'][0]['static_nodus']['local_node_public_key']==initialized['public_key']
+        assert not [p for p in base.glob('.install.*') if p.is_dir()]
+        # 即使旧文件缺失，服务单元仍声明旧启动依赖时也必须先迁移，不能以文件不存在放行。
+        legacy.unlink()
+        refused=install(healthy)
+        assert refused.returncode!=0 and '尚未完成迁移' in refused.stderr
+        assert pid(unit)==original_pid
+        assert all(sha(Path(p))==value for p,value in original.items() if p!=str(legacy))
+        legacy.write_text('{"legacy_deployment_fixture":true}\n');legacy.chmod(0o600)
+        print('unmigrated_upgrade_rejected_before_stop_or_publication_and_preserves_assets=PASS',flush=True)
+        # 显式准备新格式配置后允许升级；保留旧配置与旧身份，验证真实Core恢复相同节点。
+        migrated=base/'mesh-profile.yaml'
+        shutil.copy2(identity,migrated)
+        os.chown(migrated,int(cmd('id','-u',user).stdout),int(cmd('id','-g',user).stdout))
+        migrated_hash=sha(migrated);legacy_hash=sha(legacy);legacy_key_hash=sha(legacy_identity)
         # 写入用户注释，成功升级和失败回滚均不得用默认模板重新生成此配置。
         configuration=base/'config.yaml'
         configuration.write_text('# user configuration sentinel\n'+configuration.read_text())
         config=sha(configuration)
         second=install(old);assert second.returncode==0,(second.stdout,second.stderr)
         assert sha(configuration)==config and identity.read_bytes()==before
-        cli('status')
+        nodes=json.loads(cli('status').stdout)['data']['nodes']
+        assert len(nodes)==1 and nodes[0]['static_nodus']['local_node_public_key']==initialized['public_key']
+        assert nodes[0]['static_nodus']['running'] is True
+        assert sha(migrated)==migrated_hash and sha(legacy)==legacy_hash and sha(legacy_identity)==legacy_key_hash
+        assert '--mesh-bootstrap '+str(migrated) in installed_unit.read_text()
+        assert str(legacy) not in installed_unit.read_text()
+        print('explicit_migration_restores_expected_node_and_preserves_old_assets=PASS',flush=True)
         print('successful_update_preserves_existing_configuration_and_identity=PASS',flush=True)
         saved_configuration=base/'config.saved'
         configuration.rename(saved_configuration)
@@ -169,6 +215,7 @@ def rollback(root):
     finally:
         cmd('systemctl','stop',unit,check=False);cmd('systemctl','disable',unit,check=False)
         link.unlink(missing_ok=True);cmd('systemctl','daemon-reload')
+        cmd('systemctl','reset-failed',unit,check=False)
         cmd('userdel',user,check=False)
 
 with tempfile.TemporaryDirectory(prefix='nodus-systemd-review-') as directory:

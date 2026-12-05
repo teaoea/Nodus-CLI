@@ -36,7 +36,7 @@ mod daemon;
 #[cfg(target_os = "linux")]
 mod ipc;
 #[cfg(target_os = "linux")]
-mod mesh_identity_store;
+mod mesh_profile_store;
 
 #[cfg(target_os = "linux")]
 mod join_qr;

@@ -113,7 +113,7 @@ pub struct ConfigCheckReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_summary: Option<CoreConfigSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mesh_network_kind: Option<String>,
+    pub mesh_summary: Option<Value>,
 }
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, CliError> {
     serde_json::from_value(value)
@@ -136,19 +136,37 @@ pub fn check_config_file(
         .to_str()
         .ok_or_else(|| CliError::usage("配置文件路径不是有效 UTF-8"))?
         .to_owned();
-    let data = config_call(
-        json!({"op":"check_file","path":path,"kind":kind.as_str(),"memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
-    )?;
-    let (main_summary, mesh_network_kind) = match kind {
-        ConfigKind::Main => (Some(decode(data)?), None),
-        ConfigKind::Mesh => (None, Some(decode(data["mesh_network_kind"].clone())?)),
+    let (main_summary, mesh_summary) = match kind {
+        ConfigKind::Main => {
+            let data = config_call(
+                json!({"op":"check_file","path":path,"kind":"main","memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
+            )?;
+            (Some(decode(data)?), None)
+        }
+        ConfigKind::Mesh => {
+            // 同一个已核验的私有文件对象交付 Core，避免路径复读与秘密配置权限绕过。
+            let bytes = crate::security::read_secret_file_bytes(&resolved)?;
+            let yaml = std::str::from_utf8(bytes.expose_bytes())
+                .map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+            let data = config_call(
+                json!({"op":"check_yaml","yaml":yaml,"kind":"mesh","memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
+            )?;
+            let summary = data
+                .get("profile_summary")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| {
+                    CliError::protocol_incompatible("config-check", "Core 未返回节点配置摘要")
+                })?
+                .clone();
+            (None, Some(summary))
+        }
     };
     Ok(ConfigCheckReport {
         valid: true,
         kind,
         path,
         main_summary,
-        mesh_network_kind,
+        mesh_summary,
     })
 }
 /// 内存 YAML 同样由独立 Core 校验，宿主不复制配置规则。

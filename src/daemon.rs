@@ -4,7 +4,6 @@ use crate::{
     budget::ResourceBudgetConfig,
     control::Action,
     ipc::{self, Endpoint, Outcome, Reply, VERSION},
-    mesh_identity_store::Store,
     output::{CliError, JsonErrorEnvelope},
     security::{read_secret_file_bytes, resolve_authorized_path},
 };
@@ -37,11 +36,9 @@ pub(crate) fn run(
     default_socket: bool,
     configuration: &Path,
     budget: Option<ResourceBudgetConfig>,
-    state_directory: Option<&Path>,
     mesh_bootstrap: Option<&Path>,
 ) -> Result<Outcome, CliError> {
     let signals = Signals::new()?;
-    let identities = state_directory.map(Store::open).transpose()?;
     let mut endpoint = Endpoint::bind(path, default_socket)?;
     let mut core = CoreProcess::open(budget.map(|b| b.memory.bytes_u64()))?;
     let instance = ipc::identity();
@@ -49,23 +46,22 @@ pub(crate) fn run(
         let mut state = State {
             core: &mut core,
             revision: 0,
+            networks: Default::default(),
+            log_request: 0,
             path: configuration.to_owned(),
             started: Instant::now(),
             instance: &instance,
             memory: budget.map(|value| value.memory.bytes_u64()),
             reload_error: None,
-            identities: identities.as_ref(),
         };
         state.apply(configuration, None)?;
-        if let Some(store) = &identities {
-            store.restore(state.core)?;
-        }
         if let Some(path) = mesh_bootstrap {
             let input = read_secret_file_bytes(path)?;
-            state
+            let reply = state
                 .core
                 .start_nodus_from_deployment(input.expose_bytes())
                 .map_err(|error| core_error("mesh-bootstrap", error))?;
+            state.remember(&reply)?;
         }
         let credentials = ipc::credential_runtime()?;
         loop {
@@ -160,12 +156,13 @@ fn core_error(phase: &'static str, mut error: CliError) -> CliError {
 struct State<'a> {
     core: &'a mut CoreProcess,
     revision: u64,
+    networks: std::collections::BTreeSet<String>,
+    log_request: u64,
     path: PathBuf,
     started: Instant,
     instance: &'a str,
     memory: Option<u64>,
     reload_error: Option<crate::output::JsonErrorBody>,
-    identities: Option<&'a Store>,
 }
 
 impl State<'_> {
@@ -230,8 +227,20 @@ impl State<'_> {
         })
     }
 
+    fn remember(&mut self, reply: &Value) -> Result<(), CliError> {
+        let id = reply["network_id"]
+            .as_str()
+            .ok_or_else(|| CliError::ipc_unconfirmed())?;
+        self.networks.insert(id.to_owned());
+        Ok(())
+    }
     fn status(&mut self) -> Result<Value, CliError> {
+        let mut nodes = Vec::new();
+        for id in self.networks.clone() {
+            nodes.push(self.field("mesh_status", json!({"network_id":id}), "mesh")?);
+        }
         Ok(json!({
+            "nodes":nodes,
             "instance": self.instance, "state": "running",
             "uptime_ms": self.started.elapsed().as_millis() as u64,
             "configuration": self.config_view()?,
@@ -252,41 +261,31 @@ impl State<'_> {
                 return self.apply(&path, Some(expected_revision.unwrap_or(self.revision)));
             }
             Action::ConfigReload => return self.apply(&self.path.clone(), Some(self.revision)),
-            Action::MeshCreate { network_id } => match self.identities {
-                Some(store) => store.create(self.core, &network_id)?,
-                None => self.field(
-                    "mesh_nodus_create",
-                    json!({"network_id":network_id}),
-                    "mesh",
-                )?,
-            },
+            Action::MeshCreate { profile } => {
+                let input = read_secret_file_bytes(&profile)?;
+                let reply = self.core.start_nodus_from_deployment(input.expose_bytes()).map_err(|e| core_error("mesh-create", e))?;
+                self.remember(&reply)?;
+                reply
+            }
             Action::MeshStatus { network_id } => {
                 self.field("mesh_status", json!({"network_id":network_id}), "mesh")?
             }
-            Action::MeshDown {
-                network_id,
-                purge_identity,
-            } => {
-                if let Some(store) = self.identities {
-                    if purge_identity && store.purge_inactive(&network_id)? {
-                        return Ok(Outcome {
-                            revision: Some(self.revision),
-                            data: json!({"network_id":network_id,"identity_purged":true}),
-                        });
-                    }
-                    store.check_stop(&network_id)?;
-                }
-                let mut reply = self.field(
-                    "mesh_network_stop",
-                    json!({"network_id":network_id}),
-                    "mesh",
-                )?;
-                if let Some(store) = self.identities {
-                    store.stop(&network_id, purge_identity)?;
-                    reply["identity_purged"] = json!(purge_identity);
-                }
+            Action::MeshHandshake { network_id, public_key } => {
+                self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"handshake","public_key":public_key}}), "mesh")?
+            }
+            Action::MeshPeer { network_id, public_key, endpoint, allow } => {
+                self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"peer_set","public_key":public_key,"endpoint":endpoint,"allow":allow}}), "mesh")?
+            }
+            Action::MeshDown { network_id } => {
+                let reply = self.field("mesh_network_stop", json!({"network_id":network_id}), "mesh")?;
+                self.networks.remove(&network_id);
                 reply
             }
+            Action::LogsConfigure{channel,enabled}=>{
+                self.log_request=self.log_request.checked_add(1).ok_or_else(||CliError::usage("日志请求标识耗尽"))?;
+                self.core_result("log",json!({"request":{"action":"configure","schema_version":1,"request_id":self.log_request,"channel":channel.core(),"enabled":enabled}}))?
+            }
+            Action::LogsRead{channel}=>self.core_result("log",json!({"request":{"action":"read","channel":channel.core()}}))?,
             Action::LogsStatus => {
                 self.core_result("log", json!({"request":{"action":"status"}}))?
             }
@@ -294,7 +293,8 @@ impl State<'_> {
                 // 仅持久化 CLI 自己的状态和预算字段。
                 let data = json!({"instance": self.instance, "revision": self.revision,
                     "root_memory_budget_bytes": self.memory,
-                    "configuration": self.config_view()?
+                    "configuration": self.config_view()?,
+                    "logging": self.core_result("log",json!({"request":{"action":"status"}}))?
                 });
                 export(&path, &data)?;
                 json!({"path":path})

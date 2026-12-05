@@ -8,10 +8,10 @@
   "protocol_version": 1,
   "files": {
     "nodus-core-linux-x86_64-gnu": {
-      "sha256": "aa574a4f0e88ba66735287f7be9ff9af040a4be6e703c6ab649fb839f65e3a47",
-      "size": 13225072,
+      "sha256": "58fa4ba59f57e8cd407e3e3739bf4482081c9b3fa0b90ca9a15e31b736eba2fd",
+      "size": 12718352,
       "target": "x86_64-unknown-linux-gnu",
-      "source_commit": "46999ba85587ec90d4afb566e9f1e90782b89082",
+      "source_commit": "d26bbda33289861e77dc6c800a3ceaba0ea19d76",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
@@ -19,24 +19,26 @@
       "verification": {
         "elf_architecture": "passed",
         "sha256": "passed",
-        "glibc_symbols": "passed",
-        "runtime": "not-run-local-x86_64-loader-unavailable"
+        "glibc_symbol_strings": "maximum 2.28",
+        "runtime": "Debian 13 x86_64: final review-fix 23 CLI tests and public UDP/logging passed"
       },
-      "glibc_max_required_symbol": "2.28",
       "third_party_components": [
         "adler2@2.0.1",
         "aead@0.5.2",
         "aes@0.8.4",
+        "aho-corasick@1.1.4",
         "alloc-no-stdlib@2.0.4",
         "allocator-api2@0.2.21",
         "arraydeque@0.5.1",
         "arrayvec@0.7.8",
-        "asn1-rs@0.7.2",
         "asn1-rs-derive@0.6.0",
         "asn1-rs-impl@0.2.0",
+        "asn1-rs@0.7.2",
         "autocfg@1.5.1",
         "base64@0.22.1",
         "base64@0.23.1",
+        "bindgen@0.72.1",
+        "bit-vec@0.9.1",
         "bitflags@2.13.2",
         "blake2@0.10.6",
         "blake3@1.8.7",
@@ -45,29 +47,34 @@
         "boringtun@0.7.1",
         "brotli-decompressor@5.0.3",
         "bytes@1.12.1",
+        "capnp@0.28.3",
         "cc@1.6.0",
+        "cexpr@0.6.0",
         "cfg-if@1.0.5",
         "cfg_aliases@0.2.2",
         "chacha20@0.10.2",
         "chacha20@0.9.1",
         "chacha20poly1305@0.10.1",
         "cipher@0.4.4",
+        "clang-sys@1.9.1",
         "cmov@0.5.4",
         "constant_time_eq@0.4.2",
+        "convert_case@0.12.0",
         "cpufeatures@0.2.17",
         "cpufeatures@0.3.1",
         "crc32fast@1.5.2",
         "crypto-common@0.1.7",
         "crypto-common@0.2.2",
-        "ctutils@0.4.3",
-        "curve25519-dalek@4.1.3",
+        "ctutils@0.4.8",
         "curve25519-dalek-derive@0.1.1",
+        "curve25519-dalek@4.1.3",
         "data-encoding@2.11.1",
         "der-parser@10.0.0",
         "deranged@0.5.8",
         "digest@0.10.7",
         "digest@0.11.3",
         "displaydoc@0.2.7",
+        "either@1.19.0",
         "equivalent@1.0.2",
         "find-msvc-tools@0.1.14",
         "flate2@1.1.9",
@@ -79,6 +86,7 @@
         "generic-array@0.14.7",
         "getrandom@0.2.17",
         "getrandom@0.4.3",
+        "glob@0.3.4",
         "hashbrown@0.17.1",
         "hashlink@0.12.2",
         "hex@0.4.3",
@@ -95,18 +103,22 @@
         "icu_provider@2.3.1",
         "idna@1.1.0",
         "idna_adapter@1.2.2",
+        "indexmap@2.14.2",
         "inout@0.1.4",
         "ip_network@0.4.1",
-        "ip_network_table@0.2.0",
         "ip_network_table-deps-treebitmap@0.5.0",
+        "ip_network_table@0.2.0",
         "ipnetwork@0.21.1",
+        "itertools@0.13.0",
         "itoa@1.0.18",
         "keccak@0.2.2",
         "kem@0.3.0",
         "lazy_static@1.5.1",
         "libc@0.2.190",
+        "libloading@0.8.9",
         "litemap@0.8.3",
         "lock_api@0.4.14",
+        "log@0.4.34",
         "lru-slab@0.1.3",
         "maxminddb@0.32.0",
         "md-5@0.10.6",
@@ -114,8 +126,9 @@
         "memmap2@0.9.9",
         "minimal-lexical@0.2.1",
         "miniz_oxide@0.8.9",
-        "ml-kem@0.3.2",
-        "module-lattice@0.2.3",
+        "ml-dsa@0.1.2",
+        "ml-kem@0.3.4",
+        "module-lattice@0.2.4",
         "nix@0.31.3",
         "nom@7.1.3",
         "num-bigint@0.4.8",
@@ -135,9 +148,11 @@
         "portable-atomic@1.15.0",
         "potential_utf@0.1.6",
         "powerfmt@0.2.1",
+        "prettyplease@0.2.37",
+        "proc-macro-crate@3.5.0",
         "proc-macro2@1.0.107",
-        "psl@2.1.238",
         "psl-types@2.0.11",
+        "psl@2.1.238",
         "quinn-proto@0.11.19",
         "quote@1.0.47",
         "rand@0.10.4",
@@ -147,17 +162,20 @@
         "rcgen@0.14.10",
         "regex-automata@0.4.18",
         "regex-syntax@0.8.11",
+        "regex@1.13.1",
+        "relative-path@2.0.2",
         "ring@0.17.14",
-        "rquickjs@0.14.0",
         "rquickjs-core@0.14.0",
+        "rquickjs-macro@0.14.0",
         "rquickjs-sys@0.14.0",
+        "rquickjs@0.14.0",
         "rustc-hash@2.1.3",
         "rustc_version@0.4.1",
         "rusticata-macros@4.1.0",
-        "rustls@0.23.44",
         "rustls-native-certs@0.8.4",
         "rustls-pki-types@1.15.1",
         "rustls-webpki@0.103.15",
+        "rustls@0.23.44",
         "scopeguard@1.2.0",
         "semver@1.0.28",
         "serde@1.0.228",
@@ -165,56 +183,65 @@
         "serde_derive@1.0.228",
         "serde_json@1.0.149",
         "sha2@0.10.9",
-        "sha3@0.11.0",
+        "sha3@0.12.0",
+        "shake@0.1.0",
+        "shlex@1.3.0",
         "shlex@2.0.1",
+        "signature@3.0.0",
         "simd-adler32@0.3.10",
         "slab@0.4.12",
         "smallvec@1.16.1",
         "socket2@0.6.5",
+        "sponge-cursor@0.1.0",
         "stable_deref_trait@1.2.1",
         "subtle@2.6.1",
         "syn@2.0.119",
         "syn@3.0.6",
         "synstructure@0.13.2",
-        "thiserror@2.0.21",
         "thiserror-impl@2.0.21",
-        "time@0.3.55",
+        "thiserror@2.0.21",
         "time-core@0.1.9",
         "time-macros@0.2.32",
+        "time@0.3.55",
         "tinystr@0.8.4",
         "tinyvec@1.13.3",
-        "tracing@0.1.44",
+        "toml_datetime@1.1.1+spec-1.1.0",
+        "toml_edit@0.25.15+spec-1.1.0",
+        "toml_parser@1.1.3+spec-1.1.0",
         "tracing-attributes@0.1.31",
         "tracing-core@0.1.36",
+        "tracing@0.1.44",
         "typenum@1.20.1",
         "unicode-ident@1.0.26",
+        "unicode-segmentation@1.13.3",
         "universal-hash@0.5.1",
         "untrusted@0.9.0",
         "url@2.5.8",
         "utf8_iter@1.0.4",
         "version_check@0.9.5",
+        "winnow@1.0.4",
         "writeable@0.6.4",
         "x25519-dalek@2.0.1",
         "x509-parser@0.18.1",
         "yaml-rust2@0.13.0",
         "yasna@0.6.0",
-        "yoke@0.8.3",
         "yoke-derive@0.8.2",
-        "zerofrom@0.1.8",
+        "yoke@0.8.3",
         "zerofrom-derive@0.1.7",
+        "zerofrom@0.1.8",
         "zeroize@1.9.0",
         "zeroize_derive@1.5.0",
         "zerotrie@0.2.5",
-        "zerovec@0.11.8",
         "zerovec-derive@0.11.6",
+        "zerovec@0.11.8",
         "zmij@1.0.23"
       ]
     },
     "nodus-core-linux-arm64-gnu": {
-      "sha256": "df6e4d5551706ca044404600f7418154d3703f3a7346a972d4d74c9302ea5c19",
-      "size": 11860208,
+      "sha256": "0f0a27f135865204eb042dfb52dc833c4d46ab72687a5d215fb1cc7e70d5013d",
+      "size": 11498184,
       "target": "aarch64-unknown-linux-gnu",
-      "source_commit": "46999ba85587ec90d4afb566e9f1e90782b89082",
+      "source_commit": "d26bbda33289861e77dc6c800a3ceaba0ea19d76",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
@@ -222,10 +249,9 @@
       "verification": {
         "elf_architecture": "passed",
         "sha256": "passed",
-        "glibc_symbols": "passed",
-        "runtime": "passed-protocol-open-close"
+        "glibc_symbol_strings": "maximum 2.28",
+        "runtime": "not run: cross-built only"
       },
-      "glibc_max_required_symbol": "2.28",
       "runtime_build": {
         "architecture": "aarch64",
         "build_profile": "release",
@@ -245,16 +271,19 @@
         "adler2@2.0.1",
         "aead@0.5.2",
         "aes@0.8.4",
+        "aho-corasick@1.1.4",
         "alloc-no-stdlib@2.0.4",
         "allocator-api2@0.2.21",
         "arraydeque@0.5.1",
         "arrayvec@0.7.8",
-        "asn1-rs@0.7.2",
         "asn1-rs-derive@0.6.0",
         "asn1-rs-impl@0.2.0",
+        "asn1-rs@0.7.2",
         "autocfg@1.5.1",
         "base64@0.22.1",
         "base64@0.23.1",
+        "bindgen@0.72.1",
+        "bit-vec@0.9.1",
         "bitflags@2.13.2",
         "blake2@0.10.6",
         "blake3@1.8.7",
@@ -263,21 +292,25 @@
         "boringtun@0.7.1",
         "brotli-decompressor@5.0.3",
         "bytes@1.12.1",
+        "capnp@0.28.3",
         "cc@1.6.0",
+        "cexpr@0.6.0",
         "cfg-if@1.0.5",
         "cfg_aliases@0.2.2",
         "chacha20@0.10.2",
         "chacha20@0.9.1",
         "chacha20poly1305@0.10.1",
         "cipher@0.4.4",
+        "clang-sys@1.9.1",
         "cmov@0.5.4",
         "constant_time_eq@0.4.2",
+        "convert_case@0.12.0",
         "cpufeatures@0.2.17",
         "cpufeatures@0.3.1",
         "crc32fast@1.5.2",
         "crypto-common@0.1.7",
         "crypto-common@0.2.2",
-        "ctutils@0.4.3",
+        "ctutils@0.4.8",
         "curve25519-dalek@4.1.3",
         "data-encoding@2.11.1",
         "der-parser@10.0.0",
@@ -285,6 +318,7 @@
         "digest@0.10.7",
         "digest@0.11.3",
         "displaydoc@0.2.7",
+        "either@1.19.0",
         "equivalent@1.0.2",
         "find-msvc-tools@0.1.14",
         "flate2@1.1.9",
@@ -296,6 +330,7 @@
         "generic-array@0.14.7",
         "getrandom@0.2.17",
         "getrandom@0.4.3",
+        "glob@0.3.4",
         "hashbrown@0.17.1",
         "hashlink@0.12.2",
         "hex@0.4.3",
@@ -312,18 +347,22 @@
         "icu_provider@2.3.1",
         "idna@1.1.0",
         "idna_adapter@1.2.2",
+        "indexmap@2.14.2",
         "inout@0.1.4",
         "ip_network@0.4.1",
-        "ip_network_table@0.2.0",
         "ip_network_table-deps-treebitmap@0.5.0",
+        "ip_network_table@0.2.0",
         "ipnetwork@0.21.1",
+        "itertools@0.13.0",
         "itoa@1.0.18",
         "keccak@0.2.2",
         "kem@0.3.0",
         "lazy_static@1.5.1",
         "libc@0.2.190",
+        "libloading@0.8.9",
         "litemap@0.8.3",
         "lock_api@0.4.14",
+        "log@0.4.34",
         "lru-slab@0.1.3",
         "maxminddb@0.32.0",
         "md-5@0.10.6",
@@ -331,8 +370,9 @@
         "memmap2@0.9.9",
         "minimal-lexical@0.2.1",
         "miniz_oxide@0.8.9",
-        "ml-kem@0.3.2",
-        "module-lattice@0.2.3",
+        "ml-dsa@0.1.2",
+        "ml-kem@0.3.4",
+        "module-lattice@0.2.4",
         "nix@0.31.3",
         "nom@7.1.3",
         "num-bigint@0.4.8",
@@ -352,9 +392,11 @@
         "portable-atomic@1.15.0",
         "potential_utf@0.1.6",
         "powerfmt@0.2.1",
+        "prettyplease@0.2.37",
+        "proc-macro-crate@3.5.0",
         "proc-macro2@1.0.107",
-        "psl@2.1.238",
         "psl-types@2.0.11",
+        "psl@2.1.238",
         "quinn-proto@0.11.19",
         "quote@1.0.47",
         "rand@0.10.4",
@@ -364,17 +406,20 @@
         "rcgen@0.14.10",
         "regex-automata@0.4.18",
         "regex-syntax@0.8.11",
+        "regex@1.13.1",
+        "relative-path@2.0.2",
         "ring@0.17.14",
-        "rquickjs@0.14.0",
         "rquickjs-core@0.14.0",
+        "rquickjs-macro@0.14.0",
         "rquickjs-sys@0.14.0",
+        "rquickjs@0.14.0",
         "rustc-hash@2.1.3",
         "rustc_version@0.4.1",
         "rusticata-macros@4.1.0",
-        "rustls@0.23.44",
         "rustls-native-certs@0.8.4",
         "rustls-pki-types@1.15.1",
         "rustls-webpki@0.103.15",
+        "rustls@0.23.44",
         "scopeguard@1.2.0",
         "semver@1.0.28",
         "serde@1.0.228",
@@ -382,48 +427,57 @@
         "serde_derive@1.0.228",
         "serde_json@1.0.149",
         "sha2@0.10.9",
-        "sha3@0.11.0",
+        "sha3@0.12.0",
+        "shake@0.1.0",
+        "shlex@1.3.0",
         "shlex@2.0.1",
+        "signature@3.0.0",
         "simd-adler32@0.3.10",
         "slab@0.4.12",
         "smallvec@1.16.1",
         "socket2@0.6.5",
+        "sponge-cursor@0.1.0",
         "stable_deref_trait@1.2.1",
         "subtle@2.6.1",
         "syn@2.0.119",
         "syn@3.0.6",
         "synstructure@0.13.2",
-        "thiserror@2.0.21",
         "thiserror-impl@2.0.21",
-        "time@0.3.55",
+        "thiserror@2.0.21",
         "time-core@0.1.9",
         "time-macros@0.2.32",
+        "time@0.3.55",
         "tinystr@0.8.4",
         "tinyvec@1.13.3",
-        "tracing@0.1.44",
+        "toml_datetime@1.1.1+spec-1.1.0",
+        "toml_edit@0.25.15+spec-1.1.0",
+        "toml_parser@1.1.3+spec-1.1.0",
         "tracing-attributes@0.1.31",
         "tracing-core@0.1.36",
+        "tracing@0.1.44",
         "typenum@1.20.1",
         "unicode-ident@1.0.26",
+        "unicode-segmentation@1.13.3",
         "universal-hash@0.5.1",
         "untrusted@0.9.0",
         "url@2.5.8",
         "utf8_iter@1.0.4",
         "version_check@0.9.5",
+        "winnow@1.0.4",
         "writeable@0.6.4",
         "x25519-dalek@2.0.1",
         "x509-parser@0.18.1",
         "yaml-rust2@0.13.0",
         "yasna@0.6.0",
-        "yoke@0.8.3",
         "yoke-derive@0.8.2",
-        "zerofrom@0.1.8",
+        "yoke@0.8.3",
         "zerofrom-derive@0.1.7",
+        "zerofrom@0.1.8",
         "zeroize@1.9.0",
         "zeroize_derive@1.5.0",
         "zerotrie@0.2.5",
-        "zerovec@0.11.8",
         "zerovec-derive@0.11.6",
+        "zerovec@0.11.8",
         "zmij@1.0.23"
       ]
     },
@@ -2247,6 +2301,321 @@
       "project_url": "https://github.com/dtolnay/zmij",
       "files": {
         "notices/zmij-1.0.23/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    "aho-corasick@1.1.4": {
+      "name": "aho-corasick",
+      "version": "1.1.4",
+      "license_expression": "Unlicense OR MIT",
+      "project_url": "https://github.com/BurntSushi/aho-corasick",
+      "files": {
+        "notices/aho-corasick-1.1.4/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+        "notices/aho-corasick-1.1.4/UNLICENSE": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+        "notices/aho-corasick-1.1.4/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      }
+    },
+    "bindgen@0.72.1": {
+      "name": "bindgen",
+      "version": "0.72.1",
+      "license_expression": "BSD-3-Clause",
+      "project_url": "https://github.com/rust-lang/rust-bindgen",
+      "files": {
+        "notices/bindgen-0.72.1/LICENSE": "c23953d9deb0a3312dbeaf6c128a657f3591acee45067612fa68405eaa4525db"
+      }
+    },
+    "bit-vec@0.9.1": {
+      "name": "bit-vec",
+      "version": "0.9.1",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/contain-rs/bit-vec",
+      "files": {
+        "notices/bit-vec-0.9.1/LICENSE-APACHE": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+        "notices/bit-vec-0.9.1/LICENSE-MIT": "f51ac2c59a222f7476ce507ca879960e2b64ea64bb2786eefdbeb7b0b538d1b7"
+      }
+    },
+    "capnp@0.28.3": {
+      "name": "capnp",
+      "version": "0.28.3",
+      "license_expression": "MIT",
+      "project_url": "https://github.com/capnproto/capnproto-rust",
+      "files": {
+        "notices/capnp-0.28.3/LICENSE": "4c2dafff9370c57598f847969a8240b901226315bac3aff066955ce922361bbf"
+      }
+    },
+    "cexpr@0.6.0": {
+      "name": "cexpr",
+      "version": "0.6.0",
+      "license_expression": "Apache-2.0/MIT",
+      "project_url": "https://github.com/jethrogb/rust-cexpr",
+      "files": {
+        "notices/cexpr-0.6.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/cexpr-0.6.0/LICENSE-MIT": "d9771b8c6cf4426d3846de54c1febe20907f1eeadf7adfb5ade89a83bd9ea77f"
+      }
+    },
+    "clang-sys@1.9.1": {
+      "name": "clang-sys",
+      "version": "1.9.1",
+      "license_expression": "Apache-2.0",
+      "project_url": "https://github.com/KyleMayes/clang-sys",
+      "files": {
+        "notices/clang-sys-1.9.1/LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    },
+    "convert_case@0.12.0": {
+      "name": "convert_case",
+      "version": "0.12.0",
+      "license_expression": "MIT",
+      "project_url": "https://github.com/rutrum/convert-case",
+      "files": {
+        "notices/convert_case-0.12.0/LICENSE": "aed7b1758e35afa0cd0fde059d61950747ca11cd0e5e169cb21c11608daed772"
+      }
+    },
+    "ctutils@0.4.8": {
+      "name": "ctutils",
+      "version": "0.4.8",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/RustCrypto/utils",
+      "files": {
+        "notices/ctutils-0.4.8/LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "notices/ctutils-0.4.8/LICENSE-MIT": "91585c36e4fb9ab4ca0d3dfac5d66d3c0c62cc51f640a0e1196542daf2267eae"
+      }
+    },
+    "either@1.19.0": {
+      "name": "either",
+      "version": "1.19.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/rayon-rs/either",
+      "files": {
+        "notices/either-1.19.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/either-1.19.0/LICENSE-MIT": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+      }
+    },
+    "glob@0.3.4": {
+      "name": "glob",
+      "version": "0.3.4",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/rust-lang/glob",
+      "files": {
+        "notices/glob-0.3.4/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/glob-0.3.4/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+      }
+    },
+    "indexmap@2.14.2": {
+      "name": "indexmap",
+      "version": "2.14.2",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/indexmap-rs/indexmap",
+      "files": {
+        "notices/indexmap-2.14.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/indexmap-2.14.2/LICENSE-MIT": "ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055"
+      }
+    },
+    "itertools@0.13.0": {
+      "name": "itertools",
+      "version": "0.13.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/rust-itertools/itertools",
+      "files": {
+        "notices/itertools-0.13.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/itertools-0.13.0/LICENSE-MIT": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+      }
+    },
+    "libloading@0.8.9": {
+      "name": "libloading",
+      "version": "0.8.9",
+      "license_expression": "ISC",
+      "project_url": "https://github.com/nagisa/rust_libloading/",
+      "files": {
+        "notices/libloading-0.8.9/LICENSE": "b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f"
+      }
+    },
+    "log@0.4.34": {
+      "name": "log",
+      "version": "0.4.34",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/rust-lang/log",
+      "files": {
+        "notices/log-0.4.34/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/log-0.4.34/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+      }
+    },
+    "ml-dsa@0.1.2": {
+      "name": "ml-dsa",
+      "version": "0.1.2",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/RustCrypto/signatures",
+      "files": {
+        "notices/ml-dsa-0.1.2/LICENSE-APACHE": "391a7404ef6f0ad2b21e5270dd0b95c69ed09dc03be45252442542c010c9a9f6",
+        "notices/ml-dsa-0.1.2/LICENSE-MIT": "4621bda86773a67b5645bbd25cf1bf8b6820d4fcec3885b23b9ceec612007f63"
+      }
+    },
+    "ml-kem@0.3.4": {
+      "name": "ml-kem",
+      "version": "0.3.4",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/RustCrypto/KEMs",
+      "files": {
+        "notices/ml-kem-0.3.4/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/ml-kem-0.3.4/LICENSE-MIT": "d0fb27c23e807f1fc6f506d161984b294a1f05c9888ae31f056d1712685948ad"
+      }
+    },
+    "module-lattice@0.2.4": {
+      "name": "module-lattice",
+      "version": "0.2.4",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/RustCrypto/KEMs",
+      "files": {
+        "notices/module-lattice-0.2.4/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/module-lattice-0.2.4/LICENSE-MIT": "d0fb27c23e807f1fc6f506d161984b294a1f05c9888ae31f056d1712685948ad"
+      }
+    },
+    "prettyplease@0.2.37": {
+      "name": "prettyplease",
+      "version": "0.2.37",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/dtolnay/prettyplease",
+      "files": {
+        "notices/prettyplease-0.2.37/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "notices/prettyplease-0.2.37/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    "proc-macro-crate@3.5.0": {
+      "name": "proc-macro-crate",
+      "version": "3.5.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/bkchr/proc-macro-crate",
+      "files": {
+        "notices/proc-macro-crate-3.5.0/LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
+        "notices/proc-macro-crate-3.5.0/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    "regex@1.13.1": {
+      "name": "regex",
+      "version": "1.13.1",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/rust-lang/regex",
+      "files": {
+        "notices/regex-1.13.1/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/regex-1.13.1/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+      }
+    },
+    "relative-path@2.0.2": {
+      "name": "relative-path",
+      "version": "2.0.2",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/udoprog/relative-path",
+      "files": {
+        "notices/relative-path-2.0.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/relative-path-2.0.2/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+      }
+    },
+    "rquickjs-macro@0.14.0": {
+      "name": "rquickjs-macro",
+      "version": "0.14.0",
+      "license_expression": "MIT",
+      "project_url": "https://github.com/DelSkayn/rquickjs.git",
+      "files": {
+        "notices/rquickjs-macro-0.14.0/LICENSE": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70"
+      }
+    },
+    "sha3@0.12.0": {
+      "name": "sha3",
+      "version": "0.12.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/RustCrypto/hashes",
+      "files": {
+        "notices/sha3-0.12.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/sha3-0.12.0/LICENSE-MIT": "6462612d92b861384dcd378168a7a0ef3ef28876d3d380d382cb5a3091e360b8"
+      }
+    },
+    "shake@0.1.0": {
+      "name": "shake",
+      "version": "0.1.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/RustCrypto/XOFs",
+      "files": {
+        "notices/shake-0.1.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/shake-0.1.0/LICENSE-MIT": "083cb05a34eb9c78faf69aa49674ec30d1eadbdc2042473644992786e6c8249b"
+      }
+    },
+    "shlex@1.3.0": {
+      "name": "shlex",
+      "version": "1.3.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/comex/rust-shlex",
+      "files": {
+        "notices/shlex-1.3.0/LICENSE-APACHE": "553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583",
+        "notices/shlex-1.3.0/LICENSE-MIT": "4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1"
+      }
+    },
+    "signature@3.0.0": {
+      "name": "signature",
+      "version": "3.0.0",
+      "license_expression": "Apache-2.0 OR MIT",
+      "project_url": "https://github.com/RustCrypto/traits",
+      "files": {
+        "notices/signature-3.0.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/signature-3.0.0/LICENSE-MIT": "9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466"
+      }
+    },
+    "sponge-cursor@0.1.0": {
+      "name": "sponge-cursor",
+      "version": "0.1.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/RustCrypto/utils",
+      "files": {
+        "notices/sponge-cursor-0.1.0/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+        "notices/sponge-cursor-0.1.0/LICENSE-MIT": "083cb05a34eb9c78faf69aa49674ec30d1eadbdc2042473644992786e6c8249b"
+      }
+    },
+    "toml_datetime@1.1.1+spec-1.1.0": {
+      "name": "toml_datetime",
+      "version": "1.1.1+spec-1.1.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/toml-rs/toml",
+      "files": {
+        "notices/toml_datetime-1.1.1+spec-1.1.0/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "notices/toml_datetime-1.1.1+spec-1.1.0/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+      }
+    },
+    "toml_edit@0.25.15+spec-1.1.0": {
+      "name": "toml_edit",
+      "version": "0.25.15+spec-1.1.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/toml-rs/toml",
+      "files": {
+        "notices/toml_edit-0.25.15+spec-1.1.0/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "notices/toml_edit-0.25.15+spec-1.1.0/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+      }
+    },
+    "toml_parser@1.1.3+spec-1.1.0": {
+      "name": "toml_parser",
+      "version": "1.1.3+spec-1.1.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/toml-rs/toml",
+      "files": {
+        "notices/toml_parser-1.1.3+spec-1.1.0/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "notices/toml_parser-1.1.3+spec-1.1.0/LICENSE-MIT": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+      }
+    },
+    "unicode-segmentation@1.13.3": {
+      "name": "unicode-segmentation",
+      "version": "1.13.3",
+      "license_expression": "MIT OR Apache-2.0",
+      "project_url": "https://github.com/unicode-rs/unicode-segmentation",
+      "files": {
+        "notices/unicode-segmentation-1.13.3/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "notices/unicode-segmentation-1.13.3/COPYRIGHT": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d",
+        "notices/unicode-segmentation-1.13.3/LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+      }
+    },
+    "winnow@1.0.4": {
+      "name": "winnow",
+      "version": "1.0.4",
+      "license_expression": "MIT",
+      "project_url": "https://github.com/winnow-rs/winnow",
+      "files": {
+        "notices/winnow-1.0.4/LICENSE-MIT": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d"
       }
     }
   }

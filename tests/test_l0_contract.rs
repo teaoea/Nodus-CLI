@@ -292,8 +292,9 @@ fn test_l0_04_explicit_budget_parsing_and_core_enforcement() {
 
     // 5. 让独立进程接受 16B 根预算，再读取超出预算的有效配置。
     // 核对配置阶段的 Core 原码和配置问题。
-    let bin = env!("CARGO_BIN_EXE_nodus");
-    let tiny_out = ProcessCommand::new(bin)
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
+    let tiny_out = ProcessCommand::new(&bin)
         .args([
             "config",
             "check",
@@ -322,7 +323,7 @@ fn test_l0_04_explicit_budget_parsing_and_core_enforcement() {
     assert_eq!(issue.field, "$file");
 
     // 传入充足预算（64M）时真实子进程校验成功
-    let ok_out = ProcessCommand::new(bin)
+    let ok_out = ProcessCommand::new(&bin)
         .args([
             "config",
             "check",
@@ -338,8 +339,9 @@ fn test_l0_04_explicit_budget_parsing_and_core_enforcement() {
 
 #[test]
 fn test_real_binary_process_invocation() {
-    let bin = env!("CARGO_BIN_EXE_nodus");
-    let output = ProcessCommand::new(bin)
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
+    let output = ProcessCommand::new(&bin)
         .args(["version", "--json"])
         .output()
         .expect("spawn nodus binary");
@@ -351,7 +353,7 @@ fn test_real_binary_process_invocation() {
     assert_eq!(json["data"]["core_version"], "1.0.0-dev");
 
     // 职责外命令已经移除，在真实进程入口返回用法错误。
-    let unsupported = ProcessCommand::new(bin)
+    let unsupported = ProcessCommand::new(&bin)
         .args(["tun", "status", "--json"])
         .output()
         .expect("spawn nodus tun status");
@@ -368,11 +370,12 @@ fn test_cli_l0_01_non_utf8_os_arguments_no_panic_and_preserves_json_envelope() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    let bin = env!("CARGO_BIN_EXE_nodus");
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
     let invalid_arg = OsString::from_vec(vec![0xff, 0xfe, b'x']);
 
     // 1. 人类可读模式下传入非 UTF-8 参数：不得 panic（退出码 2 而非 101），stdout 为空，stderr 输出用法错误
-    let human_out = ProcessCommand::new(bin)
+    let human_out = ProcessCommand::new(&bin)
         .arg("version")
         .arg(&invalid_arg)
         .output()
@@ -387,7 +390,7 @@ fn test_cli_l0_01_non_utf8_os_arguments_no_panic_and_preserves_json_envelope() {
     assert!(!stderr_str.contains("panicked"));
 
     // 2. JSON 模式下传入非 UTF-8 参数：在 stdout 输出合法 JSON 错误信封，stderr 为空，退出码 2
-    let json_out = ProcessCommand::new(bin)
+    let json_out = ProcessCommand::new(&bin)
         .arg("--json")
         .arg("version")
         .arg(&invalid_arg)
@@ -410,13 +413,21 @@ fn test_cli_l0_01_non_utf8_os_arguments_no_panic_and_preserves_json_envelope() {
 fn mesh_profile_config_verifies_opened_file() {
     let dir = TempDirGuard::new("kind-verify");
 
-    // 1. 正常读取并校验 mesh JSON 配置
-    let mesh_path = dir.path().join("mesh.json");
-    fs::write(
-        &mesh_path,
-        r#"{"schema_version":1,"network_kind":"headscale","control_url":"https://hs.example.com","hostname":"node-1"}"#,
+    // 当前独立 Nodus 私有 YAML；身份由真实 Core 生成，不使用已退役目录格式。
+    let mesh_path = dir.path().join("mesh.yaml");
+    let mut generated = nodus_cli::core_process::once(
+        serde_json::json!({"op":"generate_profile","name":"summary-test","bind":"127.0.0.1"}),
     )
-    .expect("write mesh json");
+    .unwrap();
+    fs::write(&mesh_path, generated["profile_yaml"].as_str().unwrap()).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&mesh_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    if let Some(serde_json::Value::String(text)) = generated.get_mut("profile_yaml") {
+        use zeroize::Zeroize;
+        text.zeroize();
+    }
     let mesh_str = mesh_path.to_str().unwrap();
 
     let (code, stdout, stderr) =
@@ -427,7 +438,8 @@ fn mesh_profile_config_verifies_opened_file() {
         serde_json::from_str(&stdout).expect("valid mesh config summary json");
     assert!(ok_env.ok);
     assert_eq!(ok_env.data["kind"], "mesh");
-    assert_eq!(ok_env.data["mesh_network_kind"], "Headscale");
+    assert_eq!(ok_env.data["mesh_summary"]["local"], 1);
+    assert_eq!(ok_env.data["mesh_summary"]["nodus"], 1);
 
     // 3. 拒绝符号链接配置文件（打开前后严格拒绝符号链接与非普通文件）
     {
@@ -471,7 +483,8 @@ fn mesh_profile_config_verifies_opened_file() {
 
 #[test]
 fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
-    let bin = env!("CARGO_BIN_EXE_nodus");
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
     let dir = TempDirGuard::new("terminator");
     let valid_cfg = dir.path().join("valid.yaml");
     fs::write(&valid_cfg, "rules:\n  - final,direct\n").expect("write valid cfg");
@@ -487,7 +500,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         &["config", "check", "--help", "--json"][..],
         &["version", "--help", "--json"][..],
     ] {
-        let out = ProcessCommand::new(bin)
+        let out = ProcessCommand::new(&bin)
             .args(args)
             .output()
             .expect("spawn shortcut with json");
@@ -508,7 +521,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         &["--json", "help", "--", "--help"][..],
         &["--json", "version", "--help", "--", "--json"][..],
     ] {
-        let out = ProcessCommand::new(bin).args(args).output().unwrap();
+        let out = ProcessCommand::new(&bin).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         assert!(out.stderr.is_empty(), "args={args:?}");
         let env: JsonErrorEnvelope = serde_json::from_slice(&out.stdout).unwrap();
@@ -516,7 +529,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         assert_eq!(env.error.exit_code, 2);
     }
 
-    let credentials = ProcessCommand::new(bin)
+    let credentials = ProcessCommand::new(&bin)
         .args(["version", "--port", "--token=fixture", "--json"])
         .output()
         .unwrap();
@@ -530,7 +543,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
     for literal in ["--json", "--token"] {
         fs::copy(&valid_cfg, dir.path().join(literal)).unwrap();
         for json in [false, true] {
-            let mut process = ProcessCommand::new(bin);
+            let mut process = ProcessCommand::new(&bin);
             process
                 .current_dir(dir.path())
                 .args(["config", "check", "--config", literal]);
@@ -549,7 +562,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         }
     }
 
-    let missing = ProcessCommand::new(bin)
+    let missing = ProcessCommand::new(&bin)
         .args(["config", "check", "--config", "--", "--json"])
         .output()
         .unwrap();
@@ -558,7 +571,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("缺少参数值"));
 
     // 2. 参数终止符 `--` 之后的 `--json` 只作为字面位置参数，不触发 JSON 输出模式（无论成功还是失败）
-    let out_ok = ProcessCommand::new(bin)
+    let out_ok = ProcessCommand::new(&bin)
         .current_dir(dir.path())
         .args(["config", "check", "--", "--json"])
         .output()
@@ -571,7 +584,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
     assert!(!out_ok_str.trim_start().starts_with('{'));
 
     // 当 `--` 之后的多余字面参数包含 `--json` 导致解析错误时，同样保持人类可读错误模式（stderr 输出，stdout 为空）
-    let out_err = ProcessCommand::new(bin)
+    let out_err = ProcessCommand::new(&bin)
         .args(["config", "check", valid_str, "--", "--json"])
         .output()
         .expect("spawn config check with extra literal --json after --");
@@ -585,7 +598,8 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
 
 #[test]
 fn test_cli_l0_04_help_topic_suffix_validation() {
-    let bin = env!("CARGO_BIN_EXE_nodus");
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
 
     for (args, topic) in [
         (&["--help", "version", "--json"][..], "nodus version"),
@@ -595,7 +609,7 @@ fn test_cli_l0_04_help_topic_suffix_validation() {
         (&["config", "--help", "--json"][..], "nodus config"),
         (&["--help", "help", "--json"][..], "nodus"),
     ] {
-        let out = ProcessCommand::new(bin).args(args).output().unwrap();
+        let out = ProcessCommand::new(&bin).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "args={args:?}");
         assert!(out.stderr.is_empty(), "args={args:?}");
         let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -613,7 +627,7 @@ fn test_cli_l0_04_help_topic_suffix_validation() {
         &["--json", "config", "--help", "--", "extra"][..],
         &["--help", "config", "check", "--kind", "--json"][..],
     ] {
-        let out = ProcessCommand::new(bin).args(args).output().unwrap();
+        let out = ProcessCommand::new(&bin).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "args={args:?}");
         assert!(out.stderr.is_empty(), "args={args:?}");
         let envelope: JsonErrorEnvelope = serde_json::from_slice(&out.stdout).unwrap();
@@ -623,7 +637,7 @@ fn test_cli_l0_04_help_topic_suffix_validation() {
         assert_eq!(envelope.error.exit_code, 2);
     }
 
-    let human = ProcessCommand::new(bin)
+    let human = ProcessCommand::new(&bin)
         .args(["--help", "version", "--", "--json"])
         .output()
         .unwrap();
@@ -660,11 +674,12 @@ fn memory_budget_positions_and_final_values() {
 
 #[test]
 fn mesh_deployment_rejects_removed_commands_and_config_kinds() {
-    let bin = env!("CARGO_BIN_EXE_nodus");
+    let bin =
+        std::env::var_os("NODUS_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into());
     for command in [
         "proxy", "route", "node", "conn", "dns", "tun", "gateway", "device", "mitm", "server",
     ] {
-        let out = ProcessCommand::new(bin)
+        let out = ProcessCommand::new(&bin)
             .args(["--json", command, "status"])
             .output()
             .unwrap();
@@ -674,7 +689,7 @@ fn mesh_deployment_rejects_removed_commands_and_config_kinds() {
         assert_eq!(error.error.name, "UsageError");
     }
     for kind in ["gateway", "server"] {
-        let out = ProcessCommand::new(bin)
+        let out = ProcessCommand::new(&bin)
             .args(["--json", "config", "check", "unused", "--kind", kind])
             .output()
             .unwrap();
@@ -685,7 +700,7 @@ fn mesh_deployment_rejects_removed_commands_and_config_kinds() {
         vec!["--connection-limit=1", "version"],
         vec!["run", "--enable-tun"],
     ] {
-        let out = ProcessCommand::new(bin)
+        let out = ProcessCommand::new(&bin)
             .arg("--json")
             .args(args)
             .output()
@@ -714,9 +729,18 @@ fn mesh_deployment_rejects_removed_commands_and_config_kinds() {
 fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
     use nodus_cli::core_process::CoreProcess;
     let mut core = CoreProcess::open(Some(64 * 1024 * 1024)).unwrap();
+    let mut generated = nodus_cli::core_process::once(
+        serde_json::json!({"op":"generate_profile","name":"core-scope","bind":"127.0.0.1"}),
+    )
+    .unwrap();
     let created = core
-        .request(&serde_json::json!({"operation":"mesh_nodus_create", "network_id":"core-scope"}))
+        .start_nodus_from_deployment(generated["profile_yaml"].as_str().unwrap().as_bytes())
         .unwrap();
+    if let Some(serde_json::Value::String(text)) = generated.get_mut("profile_yaml") {
+        use zeroize::Zeroize;
+        text.zeroize();
+    }
+    let handle = created["network_id"].as_str().unwrap();
     for operation in [
         "proxy_start",
         "proxy_status",
@@ -730,19 +754,19 @@ fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
             .unwrap_err();
         assert_eq!(error.exit_code, ExitCode::Unsupported);
     }
-    let denied = core.request(&serde_json::json!({"operation":"mesh_network_stop", "network_id":"core-scope", "transaction":1})).unwrap_err();
+    let denied = core.request(&serde_json::json!({"operation":"mesh_network_stop", "network_id":handle, "transaction":1})).unwrap_err();
     assert_eq!(denied.exit_code, ExitCode::Unsupported);
     let current = core
-        .request(&serde_json::json!({"operation":"mesh_status", "network_id":"core-scope"}))
+        .request(&serde_json::json!({"operation":"mesh_status", "network_id":handle}))
         .unwrap();
     assert_eq!(
-        current["mesh"]["local_node_public_key"],
-        created["mesh"]["local_node_public_key"]
+        current["mesh"]["static_nodus"]["local_node_public_key"],
+        created["static_nodus"]["local_node_public_key"]
     );
     core.close().unwrap();
     core.close().unwrap();
     let error = core
-        .request(&serde_json::json!({"operation":"mesh_status", "network_id":"core-scope"}))
+        .request(&serde_json::json!({"operation":"mesh_status", "network_id":handle}))
         .unwrap_err();
     assert_eq!(error.phase, "core-request");
     assert!(error.core_code.is_none());

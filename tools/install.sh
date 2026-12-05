@@ -62,7 +62,7 @@ fi
 root=/usr/local/etc/nodus
 exe="$root/nodus"
 config="$root/config.yaml"
-mesh_bootstrap="$root/mesh-bootstrap.json"
+mesh_bootstrap="$root/mesh-profile.yaml"
 unit="$root/nodus.service"
 bin_link=/usr/local/bin/nodus
 unit_link=/etc/systemd/system/nodus.service
@@ -97,6 +97,13 @@ for installed in "$exe" "$unit"; do
 done
 if [[ -e $exe || -e $unit || -L $bin_link || -L $unit_link ]]; then
     [[ -f $exe && -f $unit && -L $unit_link && -L $bin_link ]] || fail '既有安装不完整，请先核对受管路径'
+    # 旧启动依赖不能静默变成空宿主；只识别迁移前置条件，不读取或转换旧格式。
+    # 在账号／数据目录调整、候选暂存、停服及替换之前拒绝，保留活动节点与原资产。
+    if [[ ! -e $mesh_bootstrap && ! -L $mesh_bootstrap ]] &&
+        { [[ -e "$root/mesh-bootstrap.json" || -L "$root/mesh-bootstrap.json" ]] ||
+          grep -Eq '^[[:space:]]*ExecStart=.*[[:space:]]--mesh-bootstrap([[:space:]]|=)' "$unit"; }; then
+        fail "已有节点尚未完成迁移：请先显式准备当前格式的 $mesh_bootstrap（nodus 所有，0600 或 0400），核对身份与授权后再升级；原服务、安装文件、配置和身份保持，不自动转换旧配置或生成新身份"
+    fi
 fi
 if ! id "$service_user" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$root/state" --no-create-home --shell /usr/sbin/nologin "$service_user"
@@ -153,7 +160,7 @@ Group=$group
 WorkingDirectory=$root
 Environment=HOME=$root/state
 Environment=NODUS_CORE_BINARY=$root/core/1.0.0/$core_name
-ExecStart=$exe --socket $root/run/nodus.sock run --config $config$budget_unit --log-dir $root/logs --state-dir $root/state$mesh_args
+ExecStart=$exe --socket $root/run/nodus.sock run --config $config$budget_unit --log-dir $root/logs$mesh_args
 ExecReload=/bin/kill -HUP \$MAINPID
 UMask=0077
 NoNewPrivileges=true

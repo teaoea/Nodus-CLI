@@ -140,44 +140,24 @@ sudo bash tools/install.sh --memory-budget 256MiB
 
 ## 使用 Nodus Mesh
 
-### 创建本地节点身份
+### 创建及启动独立 Nodus 节点
+
+在运行用户所有的 `0700` 目录内生成私有 YAML，名称和监听 IP 必填：
 
 ```bash
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh create --network home-mesh --json
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh status --network home-mesh --json
+nodus mesh init --name nas --bind 0.0.0.0 --output /private/path/nas.yaml --json
+nodus --socket /private/path/nodus.sock mesh create --profile /private/path/nas.yaml --json
+nodus --socket /private/path/nodus.sock mesh status --network <Core返回的network_id> --json
 ```
 
-`home-mesh` 是网络 ID，用于选择和区分网络，同一网络的部署配置应使用一致的 ID。它不是设备名称，也不是登记密钥。
-
-`mesh create` 创建并保存本地身份，**不表示已与远端设备连通**。节点身份保存在服务状态目录，重启时自动恢复。
-
-### 配置启动自动入网
-
-准备符合 [Mesh 启动部署契约](CLI.md#21-守护进程与基础观测)的 JSON 文件。它需要实际网络的 `network_id`、必填设备名称 `name`、签名目录地址与信任公钥等；网络要求登记时还需对应的登记配置。URL、公钥及登记凭据由你已有的协调服务提供。
-
-以下假设已准备好合法的 `/path/to/mesh-bootstrap.json`，并且已经为相同网络 ID 创建本地身份：
+身份由 Core 生成，CLI 只写 `0600` 文件并返回公开身份；不覆盖已有文件，不把私钥放入参数或输出。YAML 使用当前 Core 的 `nodus: [type: local / remote]` 结构，name 必填且不得重复；远端公开身份必须在配置中固定，再显式授权。创建成功只表示本机监听建立，连接和业务通信以 Core 实际结果为准。
 
 ```bash
-sudo install -m 0600 -o nodus -g "$(id -gn nodus)" \
-  /path/to/mesh-bootstrap.json /usr/local/etc/nodus/mesh-bootstrap.json
-
-# 在解包目录重新运行，使服务启动参数包含此文件。
-sudo bash tools/install.sh
-
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh status --network home-mesh --json
+nodus --socket /private/path/nodus.sock mesh peer --network <HANDLE> --public-key <公开封装> --endpoint 203.0.113.10:50000 --allow true --json
+nodus --socket /private/path/nodus.sock mesh down --network <HANDLE> --json
 ```
 
-部署文件不能由普通参数中的秘密值替代；使用私有文件保存登记凭据。服务已运行、签名授权完成和对端连接建立是不同状态，以 `mesh status` 的真实回执为准。协调服务需要预先部署，此发布包不包含协调服务或控制服务器。
-
-### 停用或删除身份
-
-```bash
-# 停用网络，保留身份，之后可以重新激活。
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh down --network home-mesh --json
-
-# 显式清除该网络身份；再次创建时会产生新身份。
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock mesh down --network home-mesh --purge-identity --json
-```
+`down` 等待 Core 释放节点，保留原 YAML 和身份，可再次 create。`network_id` 是 Core 返回的当前实例句柄，不是设备名称，不在配置中持久化。守护进程启动时可用 `run --mesh-bootstrap /private/path/nas.yaml` 加载同一私有配置；不再使用旧目录登记 JSON、`--state-dir` 或 `--purge-identity`。删除私密配置由用户明确执行。
 
 ## 生成入网二维码
 
@@ -241,6 +221,8 @@ Core 通道故障、请求超时或响应损坏后，操作可能返回退出码
 
 在线安装和更新均运行 `sudo bash install-nodus.sh`，自动选择最新稳定版。手动下载用户可下载新版本的完整发布包、校验并解压，再执行其中的 `tools/install.sh`。脚本成对更新 CLI 与 Core，保留配置和节点身份；就绪失败时尝试恢复上一版及原服务状态。
 
+从旧 Nodus 部署升级时，若仍有 `mesh-bootstrap.json` 或既有服务声明了 `--mesh-bootstrap`，却没有当前格式的 `/usr/local/etc/nodus/mesh-profile.yaml`，安装器会在停服和替换文件之前拒绝升级，并提示先完成显式迁移。请先核对新配置中的身份与授权，将新格式 YAML 以 `nodus` 所有、`0600` 或 `0400` 权限准备到该路径；旧配置和身份可继续保留。安装器不转换旧 JSON、不生成替代身份，也不会将原节点缺失当作成功升级。首次安装没有节点配置时仍允许启动空宿主。
+
 手动下载用户可在保留的解包目录执行卸载：
 
 ```bash
@@ -264,7 +246,7 @@ sudo bash uninstall-nodus.sh
 | CLI | `/usr/local/etc/nodus/nodus`，入口为 `/usr/local/bin/nodus` |
 | 配套 Core | `/usr/local/etc/nodus/core/1.0.0/` |
 | 主配置 | `/usr/local/etc/nodus/config.yaml` |
-| 自动入网部署 | `/usr/local/etc/nodus/mesh-bootstrap.json` |
+| 自动入网部署 | `/usr/local/etc/nodus/mesh-profile.yaml` |
 | systemd 服务 | `/usr/local/etc/nodus/nodus.service`，服务名为 `nodus.service` |
 | 控制 Socket | `/usr/local/etc/nodus/run/nodus.sock` |
 | 身份及状态 | `/usr/local/etc/nodus/state/` |
@@ -298,3 +280,5 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_package_
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_online_installer.py -v
 ```
+
+独立 Nodus 配置持久化由 `src/mesh_profile_store.rs` 负责，替代旧的固定长度身份登记文件；协议与生命周期仍委派 Core。

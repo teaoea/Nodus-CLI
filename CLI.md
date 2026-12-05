@@ -11,10 +11,10 @@
 | `run`、`daemon` | 持有单个 Core 的 Mesh 节点宿主 |
 | `status`、`stop` | 查询宿主或等待其关闭完成 |
 | `config current/apply/reload` | 查询或更新宿主主配置，失败保留旧代次 |
-| `mesh create/status/down` | 本地节点登记、真实 Mesh 状态和停用；可选择清除身份 |
+| `mesh create/status/down` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
 | `logs status`、`diag export <FILE>` | Core 日志状态和私有脱敏宿主诊断 |
 
-已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v4 客户端和守护进程必须配套升级。
+已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v5 客户端和守护进程必须配套升级。
 
 ## 1. 全局约定
 
@@ -96,7 +96,7 @@ Mesh 部署输入不受支持时返回结构化 `Unsupported`（退出码 `7`）
 #### `nodus run`（L1 前台守护）
 
 ```text
-nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-dir <DIR>] [--state-dir <DIR>] [--mesh-bootstrap <FILE>]
+nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-dir <DIR>] [--mesh-bootstrap <FILE>]
 ```
 
 `run` 与 `daemon` 等价。守护进程用主 YAML 及可选根内存预算创建 Core；未指定预算时不设上限。宿主只部署 Mesh，主配置必须关闭 `system-proxy`、`lan-share` 和 `tun`。启动及热更新拒绝启用这些能力的配置，拒绝热更新时保留旧配置和节点。未指定主配置时读取默认路径。
@@ -105,41 +105,7 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 
 协调服务要求预授权注册时，在私有 Mesh 启动部署文件中加入 Core 契约的 `registration` 对象。CLI 在启动时将文件交付 Core，并通过 `mesh status` 呈现注册或目录错误。登记密钥保存在该私有文件中。
 
-`--mesh-bootstrap <FILE>` 是可选的启动部署参数，须同时指定 `--state-dir <DIR>`，且仅接受一份文件。先在使用该状态目录的实例内执行 `nodus mesh create --network <ID>` 保存身份，再带部署参数启动。文件须为运行用户所有的 `0600` 或 `0400` 普通文件，使用 Core 的 `mesh_nodus_auto_start` JSON 请求格式及对应的 `network_id`，其中首次启动的 `directory.expected_revision` 使用 `null`。CLI 只在进程启动时交付该文件。文件或对应活动身份无效时守护进程启动失败，错误保留 Core 原因。目录与网络后续状态由 Core 管理，可通过 `nodus mesh status --network <ID> --json` 查询 `data.nodus_auto`。守护进程能受理查询时，签名授权及对端连接可能仍在等待。
-
-需要在节点启动时发布受限 LAN 服务或预置操作授权，可在同一部署文件加入 Core 的 `control_setup` 对象。它包含 `schema_version: 1` 和 `setup` 数组。数组按顺序提交 `discover`、`confirm`，以及按需的 `allow_access`、`grant`。Core 使用当前签名目录核对对端公钥并校验整份配置。
-
-```json
-{
-  "control_setup": {
-    "schema_version": 1,
-    "setup": [
-      {"action":"discover","resource_id":"web","display_name":"LAN service","endpoint":"192.168.10.20:8080","transport":"tcp"},
-      {"action":"confirm","resource_id":"web"}
-    ]
-  }
-}
-```
-
-上述片段加入已有 `mesh_nodus_auto_start` 请求对象。确认资源后可用 `allow_access` 的 `resource_id` 和 `initiator_keys` 显式授予 LAN 访问。公钥可从各节点的 `mesh status` 获取。实例就绪后，现有 `mesh status --network <ID> --json` 的 `data.control_status` 直接显示 Core 回执。用 `transport_ready`、`setup_pending` 和登记数量判断部署进度。异步目录或配置失败仍从 `data.nodus_auto.last_error_code` 读取。修改启动计划后通过已有部署流程重启到新 Core 实例。本地 CLI 控制面继续使用 `mesh create`、`status`、`down`。
-
-本地协议先交换版本和实例身份。每连接受理一个请求，使用 4 字节大端长度和 JSON 正文，请求最多 8 KiB、响应最多 512 KiB。收到完整请求后操作按实例串行执行。断开或超时可能丢失确认，有副作用的操作返回退出码 8，调用方可查询当前实例和配置修订。
-
-#### `nodus stop` `[IPC][L1]`
-
-向运行中的守护进程发出优雅停止指令，并等待其完成真实资源释放与系统网络还原后返回。
-
-```text
-nodus [--timeout <DURATION>] stop
-```
-
-#### `nodus status` `[IPC][L1]`
-
-输出宿主实例 ID、运行时长、配置修订和摘要、根内存预算与最近重载错误，`root_memory_budget_bytes: null` 表示未设置上限。`root_memory_used_bytes` 为 `null` 表示暂无该观测，Mesh 授权和连接状态使用 `mesh status` 查询。
-
-#### `nodus version` `[离线][L0 已实现]`
-
-输出版本和当前支持状态，字段以文首登记及 `nodus version --json` 为准。
+`--mesh-bootstrap <FILE>` 在宿主启动时加载一份当前独立 Nodus YAML。文件由运行用户所有、权限为 0600，包含唯一 local 身份和 remote 公开身份；CLI 原样通过私有管道交付 Core 校验及启动，不接受旧目录登记 JSON。加载失败启动失败，配置保持只读；不创建节点授权。Core 返回当前运行句柄，后续节点操作使用该句柄。
 
 ---
 
@@ -158,7 +124,7 @@ nodus [--timeout <DURATION>] stop
 | `--kind` | L0 输入与机器摘要 |
 | --- | --- |
 | `main`（默认） | Core 主配置 YAML。JSON 成功结果的 `data.main_summary` 包含路由模式、监听端口、节点和规则数量等。 |
-| `mesh` | 解析 Tailscale 类型的 JSON 配置并校验。摘要放在 `data.mesh_network_kind`。 |
+| `mesh` | 严格校验当前 local／remote YAML，私密文件由宿主按0600打开；摘要放在 `data.mesh_summary`，不输出秘密。 |
 
 参数或预算值非法时退出 `2`。将有效预算提交到 Core 失败时，按原始 Core 错误映射，并标记阶段 `budget-apply`。主配置校验返回错误集合时，首项为文件权限拒绝则退出 `5`，其余情况退出 `3`，包括作为主配置问题返回的预算错误。其他配置类型的文件读取或 Core 校验失败沿各自的错误映射。主配置问题保留原始 Core 错误码，字段位置与截断状态见第 1.5 节。
 
@@ -166,42 +132,58 @@ nodus [--timeout <DURATION>] stop
 
 ### 2.3 Linux Mesh 节点部署（`nodus mesh`）
 
-已实现的操作通过同 UID 本地 IPC 控制活动守护进程。每条操作都必须指定 `--network <ID>`。客户端和守护进程均使用 IPC v4，版本不匹配时在发送请求前拒绝。
+已实现操作通过同 UID 的本地 IPC 管理指定实例，或离线生成私有节点配置。节点协议和授权由 Core 决定。
 
-| 命令 | 模式／阶段 | 说明 |
+| 命令 | 模式 | 成功条件 |
 | --- | --- | --- |
-| `nodus mesh create --network <ID>` | `[IPC][L1 已实现]` | 由 Core 生成 Nodus 节点身份并登记。同名活动节点返回 Core 错误。指定 `run --state-dir <DIR>` 时保存身份。 |
-| `nodus mesh status --network <ID>` | `[IPC][L1 已实现]` | 查看指定活动节点、本机公钥、权限代次、活动对等节点数量和观测。 |
-| `nodus mesh down --network <ID> [--purge-identity]` | `[IPC][L1 已实现]` | 停用指定节点并等待 Core 释放活动资源。显式指定 `--purge-identity` 时清除该节点保存的身份，也可用于已停用的节点。 |
+| `mesh init --name NAME --bind IP --output YAML` | 离线 | Core 生成并校验配置，CLI 以0600发布到运行用户私有目录；不覆盖文件；JSON只含profile路径、name、公钥和running=false |
+| `mesh create --profile YAML` | IPC变更 | 读取用户所有的0600 YAML，Core确认本机节点启动；data为Core启动回执 |
+| `mesh status --network HANDLE` | IPC查询 | 返回当前节点真实状态；公开身份位于data.static_nodus.local_node_public_key |
+| `mesh peer --network HANDLE --public-key KEY [--endpoint IP:PORT] --allow true\|false` | IPC变更 | 委派Core peer_set，仅操作配置已固定的远端；所有参数按表中顺序；不隐式授予管理、转发、出口或中继权限 |
+| `mesh handshake --network HANDLE --public-key KEY` | IPC变更 | 只提交Core握手；认证完成另查状态，不以请求成功冒充连通 |
+| `mesh down --network HANDLE` | IPC变更 | Core确认节点关闭及资源释放；不删除配置或身份 |
 
-`create` 与 `status` 的 JSON `data` 返回 `network_id`、`network_kind`（`nodus-self-hosted`）、`local_node_public_key`（`nodekey:` 字符串）、`authority_generation`、`active_peer_count` 和 `peers`。创建时对等节点数量为 `0`，列表为空。`down` 返回网络标识、类型及撤销后的代次。主配置修订号在这些操作中保持原值。
+`--name`与`--bind`无默认值，配置解析及名称校验由Core负责。输出文件存在、目录权限不符、生成失败均不覆盖旧文件。发布后同步失败可能返回UnconfirmedOutcome，须检查原目标，不自动重试生成身份。HANDLE是Core本次启动返回的network_id，不是共享网络名称或可跨实例使用的身份。
 
-守护进程使用已存在的私有 `--state-dir <DIR>` 时，把由 Core 生成的身份保存为 `0600` 文件。重启时仅恢复活动节点。默认停用保留身份，再次 `mesh create` 复用原公钥。清除已停用身份的回执包含 `network_id` 与 `identity_purged: true`。缺省状态目录时，身份随守护进程退出而释放。创建成功表示完成本地登记。变更请求返回确认丢失时，可用 `nodus mesh status --network <ID>` 核对活动状态。
+旧`mesh create --network`、`--state-dir`、`--purge-identity`及目录登记JSON已移除，不提供兼容层。初始化不代表连接成功，节点连接授权不等于管理员授权。主配置修订与节点生命周期分别管理。
 
 ---
 
 ## 3. 部署诊断
 
-`logs status` 返回 Core 的日志状态。`diag export <FILE>` 只导出实例、配置代次、根内存预算与配置摘要，不包含身份、私钥或启动部署文件正文。新导出文件采用私有权限；目标已存在时拒绝覆盖。尚未提供日志 tail/export。
+`logs status` 返回 Core 的日志状态。`diag export <FILE>` 导出实例、配置代次、根内存预算、日志状态与配置摘要，不包含身份、私钥或启动部署文件正文。新导出文件采用私有权限；目标已存在时拒绝覆盖。当前 Mesh 日志不落盘，不导出历史日志文件。
+
+```sh
+nodus logs enable --channel diagnostic
+nodus logs enable --channel access
+nodus logs status
+nodus logs read --channel diagnostic
+nodus logs follow --channel access --interval 500ms --duration 30s
+nodus logs disable --channel access
+nodus logs disable --channel diagnostic
+```
+
+两路默认关闭，开启不补录历史；关闭清空该路队列且不影响另一通道。`follow` 不自动开启日志，可用 Ctrl+C 结束，通道关闭时自动结束；`--duration` 限定跟踪时长。读取会消费队列，多个读取方分摊记录。队列满时舍弃日志，不阻断节点通信，丢弃计数见日志状态。CLI 的 diagnostic/access 分别映射 Core 的 mesh_diagnostic/mesh_access，不开启全局代理日志。重启实例后开关恢复关闭。诊断通道只记录真实失败；正常授权、认证、地址协商、握手和关闭事件进入访问／审计通道。业务访问记录包含源/目标 IP、包长、对端标识，不含包正文和密钥，应按网络隐私数据处理输出。packet_queued 表示正文排队，handshake_sent 表示握手发送，packet_sent 仅表示业务密文实际发送成功。
 
 ## 4. 普通用户部署示例
 
-在当前用户独占的 `0700` 工作目录内初始化配置并运行宿主。`state` 目录须已存在且为 `0700`。
+在当前用户独占的 `0700` 工作目录内初始化配置并运行宿主。配置目录须由运行用户所有且为 `0700`。
 
 ```bash
 nodus --config /private/path/config.yaml config init
-nodus --socket /private/path/nodus.sock run --config /private/path/config.yaml --memory-budget 128MiB --state-dir /private/path/state
+nodus --socket /private/path/nodus.sock run --config /private/path/config.yaml --memory-budget 128MiB
 ```
 
 另一个终端查询同一实例：
 
 ```bash
-nodus --socket /private/path/nodus.sock mesh create --network lab --json
-nodus --socket /private/path/nodus.sock mesh status --network lab --json
+nodus mesh init --name lab --bind 0.0.0.0 --output /private/path/lab.yaml --json
+nodus --socket /private/path/nodus.sock mesh create --profile /private/path/lab.yaml --json
+nodus --socket /private/path/nodus.sock mesh status --network <Core返回的HANDLE> --json
 nodus --socket /private/path/nodus.sock stop --json
 ```
 
-`create` 完成本地登记，实际入网须按启动部署文件交付 Core 所需的目录和授权配置，并查询实际状态。
+`create` 建立本机监听；实际连接须固定双方公开身份并显式授权，查询实际状态。
 
 ## 3. 节点邀请与二维码
 
@@ -269,3 +251,5 @@ CLI 禁止链接 Core crate。`version`、离线配置校验及守护进程通�
 ### Core 通道故障后的停止结果
 
 Core 管道断开、超时或响应结构损坏后，通道立即停用并保留原始失败。后续查询和停止返回结果未确认（退出码 8），即使强制终止并回收了子进程，也不转换为正常关闭成功。错误的 recovery_hint 区分强制终止请求、已核实的进程回收及未确认的回收；实例退出仍清理其宿主端点。正常 Core 业务拒绝保留原码，同一通道可继续处理其他操作。只有取得 Core 关闭回执并确认成功退出，才报告正常停止。
+
+`status` 的 `data.nodes` 为本宿主创建／启动加载的当前节点清单，每次查询均重新读取 Core 状态；不会返回过期启动回执。停止节点后移除此句柄，配置文件仍保留。

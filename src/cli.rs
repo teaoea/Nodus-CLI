@@ -125,6 +125,24 @@ pub enum Command {
         bind: String,
         output: PathBuf,
     },
+    /// 离线修改私有节点 YAML；不改变运行实例或连接授权。
+    MeshRemoteSet {
+        profile: PathBuf,
+        name: String,
+        public_key: String,
+        domain: String,
+        port: u16,
+    },
+    MeshTunnelSet {
+        profile: PathBuf,
+        name: String,
+        hostname: String,
+        token_file: PathBuf,
+    },
+    MeshTunnelDisable {
+        profile: PathBuf,
+        name: String,
+    },
     /// `nodus run` 前台运行用户态 Core 守护实例，退出前确认关闭。
     Run {
         config: PathBuf,
@@ -598,6 +616,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                     .map(|v| parse_duration_flag("--duration", &v))
                     .transpose()?,
             }
+        }
+        "mesh"
+            if filtered_sub_args.first().is_some_and(|s| {
+                matches!(s.as_str(), "remote-set" | "tunnel-set" | "tunnel-disable")
+            }) =>
+        {
+            parse_mesh_profile_change(&filtered_sub_args)?
         }
         "mesh" if filtered_sub_args.first().is_some_and(|s| s == "init") => {
             let mut name = None;
@@ -1113,6 +1138,59 @@ where
             }
             Ok(())
         }
+        Command::MeshRemoteSet {
+            profile,
+            name,
+            public_key,
+            domain,
+            port,
+        } => {
+            let data = crate::mesh_profile_store::configure_remote(
+                profile, name, public_key, domain, *port,
+            )?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
+        Command::MeshTunnelSet {
+            profile,
+            name,
+            hostname,
+            token_file,
+        } => {
+            let data = crate::mesh_profile_store::configure_tunnel(
+                profile,
+                name,
+                Some((hostname, token_file)),
+            )?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
+        Command::MeshTunnelDisable { profile, name } => {
+            let data = crate::mesh_profile_store::configure_tunnel(profile, name, None)?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
         Command::MeshInit { name, bind, output } => {
             let data = crate::mesh_profile_store::initialize(name, bind, output)?;
             write_control_result(
@@ -1360,6 +1438,9 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                config init       [离线] 创建默认主配置，保留现有文件\n\
                config current | reload | apply <FILE> [本地 IPC] 管理活动配置\n\
                mesh init --name <NAME> --bind <IP> --output <YAML> [离线] 创建独立 Nodus 身份配置\n\
+               mesh remote-set --profile <YAML> --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   离线配置远程 WSS 节点\n\
+               mesh tunnel-set --profile <YAML> --name <NAME> --hostname <HOST> --token-file <FILE>   离线配置本地内建 Tunnel\n\
+               mesh tunnel-disable --profile <YAML> --name <NAME>   离线移除本地 Tunnel 配置\n\
                mesh create --profile <YAML> [本地 IPC] 启动节点；返回当前运行句柄\n\
                mesh status | down --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
                mesh handshake --network <HANDLE> --public-key <KEY> [本地 IPC] 提交 Core 握手；完成状态另查\n\
@@ -1409,4 +1490,60 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                summary  [离线] 调用 Core 校验配置并输出只读无凭据摘要（路由模式、端口、节点数、规则数、DNS 状态）。\n"
         }
     }
+}
+
+/// 配置编辑参数只定位文件及节点；协议语义由 Core 的同一 YAML 校验入口裁决。
+fn parse_mesh_profile_change(args: &[String]) -> Result<Command, CliError> {
+    let action = args[0].as_str();
+    let allowed: &[&str] = match action {
+        "remote-set" => &["--profile", "--name", "--public-key", "--domain", "--port"],
+        "tunnel-set" => &["--profile", "--name", "--hostname", "--token-file"],
+        _ => &["--profile", "--name"],
+    };
+    let mut values = std::collections::BTreeMap::new();
+    let mut i = 1;
+    while i < args.len() {
+        let flag = &args[i];
+        if !allowed.contains(&flag.as_str()) || values.contains_key(flag.as_str()) {
+            return Err(CliError::usage("配置命令包含未知或重复选项"));
+        }
+        let value = next_flag_value(args, &mut i, flag)?;
+        values.insert(flag.as_str(), value);
+        i += 1;
+    }
+    let mut required = |flag: &str| {
+        values
+            .remove(flag)
+            .ok_or_else(|| CliError::usage(format!("缺少 {flag}")))
+    };
+    let profile = resolve_authorized_path(Path::new(&required("--profile")?))?;
+    let name = required("--name")?;
+    Ok(match action {
+        "remote-set" => {
+            let public_key = required("--public-key")?;
+            let domain = required("--domain")?;
+            let port = values
+                .remove("--port")
+                .map(|v| {
+                    v.parse::<u16>()
+                        .map_err(|_| CliError::usage("--port 必须为有效端口"))
+                })
+                .transpose()?
+                .unwrap_or(443);
+            Command::MeshRemoteSet {
+                profile,
+                name,
+                public_key,
+                domain,
+                port,
+            }
+        }
+        "tunnel-set" => Command::MeshTunnelSet {
+            profile,
+            name,
+            hostname: required("--hostname")?,
+            token_file: resolve_authorized_path(Path::new(&required("--token-file")?))?,
+        },
+        _ => Command::MeshTunnelDisable { profile, name },
+    })
 }

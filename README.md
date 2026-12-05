@@ -159,6 +159,17 @@ nodus --socket /private/path/nodus.sock mesh down --network <HANDLE> --json
 
 `down` 等待 Core 释放节点，保留原 YAML 和身份，可再次 create。`network_id` 是 Core 返回的当前实例句柄，不是设备名称，不在配置中持久化。守护进程启动时可用 `run --mesh-bootstrap /private/path/nas.yaml` 加载同一私有配置；不再使用旧目录登记 JSON、`--state-dir` 或 `--purge-identity`。删除私密配置由用户明确执行。
 
+### 域名与 Cloudflare Tunnel
+
+CLI 可直接编辑同一私有节点 YAML，远程域名节点使用 `remote-set`，NAS 的本地节点使用 `tunnel-set`，不需要 cloudflared：
+
+```sh
+nodus mesh tunnel-set --profile /private/path/nas.yaml --name nas --hostname nas.example.com --token-file /private/path/tunnel-token --json
+nodus mesh remote-set --profile /private/path/client.yaml --name nas --public-key '<NAS公开身份>' --domain nas.example.com --json
+```
+
+文件与凭据仅限当前用户私有访问；编辑保留身份并经 Core 完整校验，返回 applied:false，需显式加载并授权连接。保存规范化 YAML 排版，不保留注释。Cloudflare 账号、Tunnel 与 DNS 需预先配置。命令与失败语义见 [CLI 契约第5节](CLI.md#5-域名节点与内建-cloudflare-tunnel-配置)。`src/mesh_profile_store.rs` 负责私有节点配置生成、受约束编辑与原子发布，协议解析与校验复用 Core 私有管道。
+
 ## 生成入网二维码
 
 将已有私有入网 JSON 转为 SVG：

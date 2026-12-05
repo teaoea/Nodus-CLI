@@ -8,19 +8,19 @@
   "protocol_version": 1,
   "files": {
     "nodus-core-linux-x86_64-gnu": {
-      "sha256": "58fa4ba59f57e8cd407e3e3739bf4482081c9b3fa0b90ca9a15e31b736eba2fd",
-      "size": 12718352,
+      "sha256": "b9d9a0eff1e42ca6254c79a3c1a82601c619dee39b34c73e44e1db9844ea3015",
+      "size": 12882208,
       "target": "x86_64-unknown-linux-gnu",
-      "source_commit": "d26bbda33289861e77dc6c800a3ceaba0ea19d76",
+      "source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
       "verification": {
-        "elf_architecture": "passed",
+        "elf_architecture": "passed build.py target validation",
         "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28",
-        "runtime": "Debian 13 x86_64: final review-fix 23 CLI tests and public UDP/logging passed"
+        "glibc_symbol_strings": "maximum 2.28 per build.py GNU target",
+        "runtime": "not run for this build"
       },
       "third_party_components": [
         "adler2@2.0.1",
@@ -238,34 +238,34 @@
       ]
     },
     "nodus-core-linux-arm64-gnu": {
-      "sha256": "0f0a27f135865204eb042dfb52dc833c4d46ab72687a5d215fb1cc7e70d5013d",
-      "size": 11498184,
+      "sha256": "27427cd42d2abcc3616f9f9725f8352f975db97fe5ca78f206ce2c6c04413c55",
+      "size": 11669608,
       "target": "aarch64-unknown-linux-gnu",
-      "source_commit": "d26bbda33289861e77dc6c800a3ceaba0ea19d76",
+      "source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
       "verification": {
-        "elf_architecture": "passed",
+        "elf_architecture": "passed build.py target validation",
         "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28",
-        "runtime": "not run: cross-built only"
+        "glibc_symbol_strings": "maximum 2.28 per build.py GNU target",
+        "runtime": "Debian 13 arm64: 25 CLI tests and Core stdio passed"
       },
       "runtime_build": {
         "architecture": "aarch64",
         "build_profile": "release",
+        "core_abi_version": 0,
+        "core_build_id": "c14a11ce74cfab439c5228efdd6369fdded0405c28e690b831a3009922acb6e2",
+        "core_capability_bits": 0,
+        "core_source_commit": "19b0bb2b458da8b6da9911826538bcd3cd07e0ec",
+        "core_source_dirty": true,
+        "core_version": "1.0.0-dev",
+        "target_triple": "aarch64-unknown-linux-gnu",
         "capabilities": [
           "mesh-node"
         ],
-        "core_abi_version": 0,
-        "core_build_id": "6e3786bd7a46e40771f33a219928e8e8930831664d294d89201b549ac0e3cbf6",
-        "core_capability_bits": 0,
-        "core_source_commit": "46999ba85587ec90d4afb566e9f1e90782b89082",
-        "core_source_dirty": true,
-        "core_version": "1.0.0-dev",
-        "protocol_version": 1,
-        "target_triple": "aarch64-unknown-linux-gnu"
+        "protocol_version": 1
       },
       "third_party_components": [
         "adler2@2.0.1",

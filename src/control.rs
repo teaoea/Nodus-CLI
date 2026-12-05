@@ -96,6 +96,17 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
                 "status" | "down" | "peer" | "handshake",
                 "--network"
             )
+            | (
+                "mesh",
+                "remote-set",
+                "--profile" | "--name" | "--public-key" | "--domain" | "--port"
+            )
+            | (
+                "mesh",
+                "tunnel-set",
+                "--profile" | "--name" | "--hostname" | "--token-file"
+            )
+            | ("mesh", "tunnel-disable", "--profile" | "--name")
             | ("mesh", "create", "--profile")
             | ("mesh", "init", "--name" | "--bind" | "--output")
             | ("mesh", "peer", "--public-key" | "--endpoint" | "--allow")

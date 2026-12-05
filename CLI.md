@@ -137,6 +137,9 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 | 命令 | 模式 | 成功条件 |
 | --- | --- | --- |
 | `mesh init --name NAME --bind IP --output YAML` | 离线 | Core 生成并校验配置，CLI 以0600发布到运行用户私有目录；不覆盖文件；JSON只含profile路径、name、公钥和running=false |
+| `mesh remote-set --profile YAML --name NAME --public-key KEY --domain HOST [--port PORT]` | 离线 | 在同一 YAML 新增或替换同名 remote 节点；固定 WSS，默认端口443；拒绝覆盖 local；完整 Core 校验通过后原子保存 |
+| `mesh tunnel-set --profile YAML --name NAME --hostname HOST --token-file FILE` | 离线 | 为已有同名 local 节点配置内建 Cloudflare Tunnel；凭据从当前用户所有的私有文件读取；完整校验后原子保存 |
+| `mesh tunnel-disable --profile YAML --name NAME` | 离线 | 移除指定 local 的 cloudflare_tunnel；保留身份、监听及其他节点 |
 | `mesh create --profile YAML` | IPC变更 | 读取用户所有的0600 YAML，Core确认本机节点启动；data为Core启动回执 |
 | `mesh status --network HANDLE` | IPC查询 | 返回当前节点真实状态；公开身份位于data.static_nodus.local_node_public_key |
 | `mesh peer --network HANDLE --public-key KEY [--endpoint IP:PORT] --allow true\|false` | IPC变更 | 委派Core peer_set，仅操作配置已固定的远端；所有参数按表中顺序；不隐式授予管理、转发、出口或中继权限 |
@@ -253,3 +256,32 @@ CLI 禁止链接 Core crate。`version`、离线配置校验及守护进程通�
 Core 管道断开、超时或响应结构损坏后，通道立即停用并保留原始失败。后续查询和停止返回结果未确认（退出码 8），即使强制终止并回收了子进程，也不转换为正常关闭成功。错误的 recovery_hint 区分强制终止请求、已核实的进程回收及未确认的回收；实例退出仍清理其宿主端点。正常 Core 业务拒绝保留原码，同一通道可继续处理其他操作。只有取得 Core 关闭回执并确认成功退出，才报告正常停止。
 
 `status` 的 `data.nodes` 为本宿主创建／启动加载的当前节点清单，每次查询均重新读取 Core 状态；不会返回过期启动回执。停止节点后移除此句柄，配置文件仍保留。
+
+## 5. 域名节点与内建 Cloudflare Tunnel 配置
+
+以下命令编辑 `mesh init` 创建的私有节点 YAML，不连接守护进程，不依赖 cloudflared、外部 YAML 编辑器或额外 Tunnel 客户端。配置依旧由 nodus 列表中的 type: local / remote 区分，不新增配置版本或兼容旧格式。
+
+NAS 本地节点：
+
+```sh
+nodus mesh init --name nas --bind 0.0.0.0 --output /private/path/nas.yaml --json
+nodus mesh tunnel-set --profile /private/path/nas.yaml --name nas --hostname nas.example.com --token-file /private/path/tunnel-token --json
+```
+
+另一台主机创建自己的本地身份，并将 NAS 公钥固定为远程节点：
+
+```sh
+nodus mesh init --name laptop --bind 0.0.0.0 --output /private/path/laptop.yaml --json
+nodus mesh remote-set --profile /private/path/laptop.yaml --name nas --public-key '<NAS公开身份>' --domain nas.example.com --json
+nodus config check /private/path/laptop.yaml --kind mesh --json
+```
+
+HOST 是规范化主机名，不包含 URL scheme、路径或端口；PORT 为1至65535，默认443。Tunnel hostname 使用 Core 接受的规范域名。名称必填、全配置唯一；替换同名 remote 不重复追加，同名 local 不能被 remote-set 覆盖；重复身份、错误域名、无效凭据由 Core 明确拒绝，原文件保持。tunnel-disable 只能操作已有 local。
+
+目标父目录必须是运行用户所有的0700私有目录；节点文件与凭据文件须通过现有私有文件检查，拒绝符号链接、多重硬链接、非当前用户所有及组/其他用户可读写的文件。凭据不得以命令行明文传入。身份和 Tunnel token 仅保存在该私有节点 YAML，普通主配置不新增凭据字段；输出不包含私钥、token或完整文档。
+
+保存会将完整文档规范化为 YAML 支持的 JSON 流式语法，保留字段值和节点身份，不保留注释与原排版。沿用私有文件64KiB读取边界，输出超过边界时拒绝保存。CLI 编辑使用同目录互斥锁避免并发覆盖；忙时立即失败，不等待或自动重试。发布前复核原内容，临时文件0600，写入同步后同目录原子替换并同步目录。校验或发布前失败保留原文件；发布后同步失败返回 UnconfirmedOutcome，须核对磁盘文件，不推断已回滚。
+
+成功 JSON 的 data 包含 profile（绝对路径）、name、changed（磁盘字节是否变化）、applied:false（本命令未应用运行态）。重复相同配置返回 changed:false。命令不自动重启、授权或连接。使用已有 mesh create --profile 或 run --mesh-bootstrap 加载文件；已运行节点须显式 down/create，连接授权另用 mesh peer --allow true；WSS 对端省略 --endpoint，由已固定的 YAML 域名选择，服务端也需固定并授权客户端公钥。
+
+Cloudflare 账号、Tunnel token、域名 DNS 与发布主机名规则需事先配置。本命令不创建 Cloudflare 平台资源、不修改其他 Web 服务，也不证明边缘注册或公网可达。实际 Tunnel 连接由 Core 内建连接器负责。真实 Cloudflare 公网域名验收需对应账号和域名资源。

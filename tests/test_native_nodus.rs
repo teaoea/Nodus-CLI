@@ -314,3 +314,178 @@ fn native_bootstrap_restores_identity_and_reports_current_handles() {
         assert_eq!(fs::read(&profile).unwrap(), original);
     }
 }
+
+// 实际 CLI + 随包 Core：编辑必须保留身份、完整校验再发布，并明确尚未应用。
+#[test]
+fn profile_domain_and_tunnel_preserve_identity_and_reject_invalid_candidates() {
+    let lab = Lab::new();
+    let profile = lab.dir.join("node.yaml");
+    let path = profile.to_str().unwrap();
+    data(lab.cli(&[
+        "mesh",
+        "init",
+        "--name",
+        "nas",
+        "--bind",
+        "127.0.0.1",
+        "--output",
+        path,
+    ]));
+    let original = fs::read_to_string(&profile).unwrap();
+    let remote_profile = lab.dir.join("remote.yaml");
+    let remote = data(lab.cli(&[
+        "mesh",
+        "init",
+        "--name",
+        "client",
+        "--bind",
+        "127.0.0.1",
+        "--output",
+        remote_profile.to_str().unwrap(),
+    ]));
+    let key = remote["public_key"].as_str().unwrap();
+    let configured = data(lab.cli(&[
+        "mesh",
+        "remote-set",
+        "--profile",
+        path,
+        "--name",
+        "client",
+        "--public-key",
+        key,
+        "--domain",
+        "nas.example.com",
+    ]));
+    assert_eq!(configured["applied"], false);
+    let document: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    let identity = document["nodus"][0]["private_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(original.contains(&identity));
+    assert_eq!(document["nodus"][1]["type"], "remote");
+    assert_eq!(document["nodus"][1]["transport"], "wss");
+    assert_eq!(document["nodus"][1]["port"], 443);
+    let repeated = data(lab.cli(&[
+        "mesh",
+        "remote-set",
+        "--profile",
+        path,
+        "--name",
+        "client",
+        "--public-key",
+        key,
+        "--domain",
+        "nas.example.com",
+    ]));
+    assert_eq!(repeated["changed"], false);
+    let token_path = lab.dir.join("token");
+    const TOKEN: &str = "eyJhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJzIjoicGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhVT0iLCJ0IjoiMDAxMTIyMzMtNDQ1NS02Njc3LTg4OTktYWFiYmNjZGRlZWZmIn0=";
+    fs::write(&token_path, format!("{TOKEN}\n")).unwrap();
+    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = lab.cli(&[
+        "mesh",
+        "tunnel-set",
+        "--profile",
+        path,
+        "--name",
+        "nas",
+        "--hostname",
+        "nas.example.com",
+        "--token-file",
+        token_path.to_str().unwrap(),
+    ]);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(TOKEN));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN));
+    data(output);
+    let document: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    assert_eq!(document["nodus"][0]["private_key"], identity);
+    assert_eq!(document["nodus"][0]["cloudflare_tunnel"]["token"], TOKEN);
+    assert_eq!(
+        document["nodus"][0]["cloudflare_tunnel"]["hostname"],
+        "nas.example.com"
+    );
+    assert_eq!(document["nodus"].as_array().unwrap().len(), 2);
+    let stable = fs::read(&profile).unwrap();
+    for (name, domain, public_key) in [
+        ("nas", "nas.example.com", key),
+        ("client", "https://nas.example.com/nodus", key),
+        ("client", "nas.example.com", "invalid"),
+    ] {
+        let failure = lab.cli(&[
+            "mesh",
+            "remote-set",
+            "--profile",
+            path,
+            "--name",
+            name,
+            "--public-key",
+            public_key,
+            "--domain",
+            domain,
+        ]);
+        assert!(!failure.status.success());
+        assert_eq!(fs::read(&profile).unwrap(), stable);
+        assert!(!String::from_utf8_lossy(&failure.stdout).contains(&identity));
+    }
+    fs::write(&token_path, "invalid-secret-token").unwrap();
+    let failure = lab.cli(&[
+        "mesh",
+        "tunnel-set",
+        "--profile",
+        path,
+        "--name",
+        "nas",
+        "--hostname",
+        "nas.example.com",
+        "--token-file",
+        token_path.to_str().unwrap(),
+    ]);
+    assert!(!failure.status.success());
+    assert!(!String::from_utf8_lossy(&failure.stdout).contains("invalid-secret-token"));
+    assert_eq!(fs::read(&profile).unwrap(), stable);
+    data(lab.cli(&["mesh", "tunnel-disable", "--profile", path, "--name", "nas"]));
+    let document: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    assert_eq!(document["nodus"][0]["private_key"], identity);
+    assert!(document["nodus"][0].get("cloudflare_tunnel").is_none());
+    assert_eq!(
+        fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    data(lab.cli(&["config", "check", path, "--kind", "mesh"]));
+}
+
+#[test]
+fn profile_edit_rejects_links_permissions_and_concurrent_editor() {
+    use nix::fcntl::{Flock, FlockArg};
+    let lab = Lab::new();
+    let profile = lab.dir.join("node.yaml");
+    let path = profile.to_str().unwrap();
+    data(lab.cli(&[
+        "mesh",
+        "init",
+        "--name",
+        "nas",
+        "--bind",
+        "127.0.0.1",
+        "--output",
+        path,
+    ]));
+    let original = fs::read(&profile).unwrap();
+    let invoke = |p: &str| lab.cli(&["mesh", "tunnel-disable", "--profile", p, "--name", "nas"]);
+    let link = lab.dir.join("link.yaml");
+    std::os::unix::fs::symlink(&profile, &link).unwrap();
+    assert!(!invoke(link.to_str().unwrap()).status.success());
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!invoke(path).status.success());
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    let lock = Flock::lock(
+        fs::File::open(&lab.dir).unwrap(),
+        FlockArg::LockExclusiveNonblock,
+    )
+    .unwrap();
+    assert!(!invoke(path).status.success());
+    drop(lock);
+    assert_eq!(fs::read(&profile).unwrap(), original);
+    assert_eq!(fs::read_dir(&lab.dir).unwrap().count(), 2);
+}

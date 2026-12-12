@@ -2,7 +2,9 @@
 
 Nodus CLI 用于在 Linux 服务器部署和管理 Mesh 节点，支持 Nodus 节点、入网邀请与二维码，以及官方 Tailscale／接入已有 Headscale 的独立节点实例。
 
-当前版本：**1.0.0**。从 [GitHub Releases](https://github.com/teaoea/Nodus-CLI/releases/tag/v1.0.0) 下载已编译的发布包，服务器无需安装 Rust、Cargo 或取得私有 Core 源码。
+当前版本：**2.0.0**。从 [GitHub Releases](https://github.com/teaoea/Nodus-CLI/releases/tag/v2.0.0) 下载已编译的发布包，服务器无需安装 Rust、Cargo 或取得私有 Core 源码。
+
+**从 1.x 升级前**，请先备份配置、节点身份及私有凭据。2.0 使用 IPC v8，客户端和守护进程需要同步升级。旧 Mesh 配置不会自动迁移。升级后请核对服务启动参数、设备表和节点自启状态。
 
 ## 下载与安装
 
@@ -21,7 +23,7 @@ sudo bash install-nodus.sh
 可手动选择已发布版本，包括开发版：
 
 ```bash
-sudo bash install-nodus.sh --version 1.0.0
+sudo bash install-nodus.sh --version 2.0.0
 sudo bash install-nodus.sh --version dev
 sudo bash install-nodus.sh --version 1.1.0-dev.1
 ```
@@ -51,9 +53,9 @@ sudo bash install-nodus.sh --join-config /private/join.json --qr-output /private
 
 | 输出 | 下载文件 |
 | --- | --- |
-| `x86_64`／`amd64`，Intel 或 AMD 64 位服务器 | [nodus-cli-1.0.0-linux-x86_64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/nodus-cli-1.0.0-linux-x86_64-gnu.tar.gz) |
-| `aarch64`／`arm64`，ARM64 服务器 | [nodus-cli-1.0.0-linux-arm64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/nodus-cli-1.0.0-linux-arm64-gnu.tar.gz) |
-| SHA-256 校验文件 | [SHA256SUMS](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/SHA256SUMS) |
+| `x86_64`／`amd64`，Intel 或 AMD 64 位服务器 | [nodus-cli-2.0.0-linux-x86_64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v2.0.0/nodus-cli-2.0.0-linux-x86_64-gnu.tar.gz) |
+| `aarch64`／`arm64`，ARM64 服务器 | [nodus-cli-2.0.0-linux-arm64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v2.0.0/nodus-cli-2.0.0-linux-arm64-gnu.tar.gz) |
+| SHA-256 校验文件 | [SHA256SUMS](https://github.com/teaoea/Nodus-CLI/releases/download/v2.0.0/SHA256SUMS) |
 
 系统安装需要 GNU/glibc Linux、运行中的 systemd 和管理权限，适用于具备这些条件的 Debian／Ubuntu 等服务器。准备 `curl`、`tar`、`sha256sum`、systemd 的 `/usr/bin/busctl`（支持 JSON 输出）及系统管理工具。Alpine／musl、macOS 和 Windows 不使用这些 Linux 发布包。
 
@@ -62,7 +64,7 @@ sudo bash install-nodus.sh --join-config /private/join.json --qr-output /private
 以下以 **x86_64** 为例；ARM64 服务器将 `nodus_arch=x86_64` 改为 `nodus_arch=arm64`。当前已是 root 时，去掉命令中的 `sudo`。
 
 ```bash
-nodus_version=1.0.0
+nodus_version=2.0.0
 nodus_arch=x86_64
 nodus_archive="nodus-cli-${nodus_version}-linux-${nodus_arch}-gnu.tar.gz"
 nodus_release="https://github.com/teaoea/Nodus-CLI/releases/download/v${nodus_version}"
@@ -90,13 +92,13 @@ sudo systemctl status nodus.service --no-pager
 sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock status --json
 ```
 
-`version` 中的 `cli_version` 应为 `1.0.0`。在线控制命令须使用与服务相同的 `nodus` 账号；下文都显式指定系统服务的 Socket。
+`version` 中的 `cli_version` 应为 `2.0.0`。在线控制命令须使用与服务相同的 `nodus` 账号；下文都显式指定系统服务的 Socket。
 
 ## 常用操作
 
 ### 帮助与版本
 
-当前源码的命令帮助、错误及恢复提示均为英文。遇到 `Unrecognized command` 时运行 `nodus --help`。JSON 模式从 `error.recovery_hint` 读取帮助提示。
+命令帮助、错误及恢复提示均为英文。遇到 `Unrecognized command` 时运行 `nodus --help`。JSON 模式从 `error.recovery_hint` 读取帮助提示。
 
 ```bash
 nodus --help
@@ -195,7 +197,7 @@ sudo -u nodus nodus mesh tunnel-fetch --name local --hostname nas.example.com --
 
 Core统一完成官方API调用、凭据归属和候选配置准备；App也可调用同一Core接口。CLI只负责私有文件操作，不保存API Token到节点YAML。普通启动复用已保存的Tunnel Token。详见[命令契约](CLI.md#core-自动获取并保存-tunnel-token)。
 
-### 远程管理（当前源码，IPC v8）
+### 远程管理（IPC v8）
 
 客户端和守护进程须同步升级。以服务账号查询 `nodus mesh admins --network HANDLE` 和 `nodus mesh access-status --network HANDLE`。将 HANDLE 替换为启动返回的运行句柄，并沿用当前服务的 Socket 参数。管理员授权独立于节点连接授权。
 
@@ -305,7 +307,7 @@ python3 tools/package.py --arch x86_64 --output /path/to/new-x86_64-output
 
 服务器安装使用 Releases 预构建包，不走源码编译。随附 Core 资源版本目录为 `1.0.0`，实际构建版本为 `1.0.0-dev`，原始来源与固定哈希见 `core/1.0.0/manifest.json`。
 
-本次发布通过 30 项普通 CLI 回归、5 项许可门禁、Clippy、两架构构建与包完整性检查，arm64 已完成本地 Linux 解包运行。两个 CLI 的最高 GLIBC 符号需求为 2.28；x86_64 实际运行、最低内核／glibc 实机以及真实网络互通未作为本次发布验收。
+发布包以 Linux GNU/glibc 2.28 为构建目标。实际验证环境和升级注意事项见对应版本的发布说明。
 
 CLI 及随附 Core 自有部分采用 MIT；第三方原文、版权和适用声明保留于 `licence/`，按固定资产清单逐项核验。开发机可单独运行：
 

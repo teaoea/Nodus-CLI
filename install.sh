@@ -46,7 +46,8 @@ done
 [[ -d /run/systemd/system ]] || fail 'System systemd instance is not running'
 
 installed_root=/usr/local/etc/nodus
-if [[ -e "$installed_root/nodus" || -e "$installed_root/nodus.service" ]]; then
+# 已有服务由包内安装器读取实际启动参数，不能假定用户仍在使用初始路径。
+if [[ -e "$installed_root/nodus" && ! -f "$installed_root/nodus.service" ]]; then
     [[ -e "$installed_root/config.yaml" || -L "$installed_root/config.yaml" ]] ||
         fail 'Missing configuration. Restore the original configuration before updating.'
 fi

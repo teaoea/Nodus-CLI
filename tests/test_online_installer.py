@@ -129,6 +129,16 @@ class OnlineInstaller(unittest.TestCase):
         self.assertFalse(self.trace.exists())
         self.assertFalse((self.installed/'config.yaml').exists())
 
+    def test_existing_service_delegates_custom_configuration_to_package(self):
+        (self.installed/'nodus').write_text('installed binary marker')
+        custom=self.installed/'custom.yaml'
+        custom.write_text('user configuration sentinel')
+        (self.installed/'nodus.service').write_text('ExecStart=nodus run --config '+str(custom))
+        self.assertEqual(self.run_script().returncode,0)
+        self.assertTrue(self.receipt.exists())
+        self.assertFalse((self.installed/'config.yaml').exists())
+        self.assertEqual(custom.read_text(),'user configuration sentinel')
+
     def test_existing_configuration_is_preserved_on_update(self):
         (self.installed/'nodus').write_text('installed binary marker')
         config=self.installed/'config.yaml';config.write_text('user configuration sentinel')

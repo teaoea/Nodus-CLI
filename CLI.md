@@ -14,7 +14,9 @@
 | `mesh start/status/stop` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
 | `logs status`、`diag export <FILE>` | Core 日志状态和私有脱敏宿主诊断 |
 
-已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v7 客户端和守护进程必须配套升级。v5 或 v6 与 v7 混用时，在发送控制请求前返回 `ProtocolIncompatible`（退出 7）。
+已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v8 客户端和守护进程必须配套升级。协议版本不一致时，在发送控制请求前返回 `ProtocolIncompatible`（退出 7）。
+
+CLI 的帮助、错误和恢复提示统一使用英文。未知或已移除的命令返回 `UsageError`，退出 2，提示 `Unrecognized command` 和 `Run nodus --help to see available commands.`。已支持命令的参数错误保留具体原因。默认错误写 stderr，JSON 模式只写 stdout。Core 返回本地化错误时，机器名称使用 `CoreError` 加原始错误码。未单独翻译的错误使用英文分类说明。原始错误码、参数、字段位置和用户数据保留。
 
 ## 1. 全局约定
 
@@ -76,13 +78,13 @@ Mesh 部署输入不受支持时返回结构化 `Unsupported`（退出码 `7`）
 离线命令成功示例：
 
 ```json
-{"ok":true,"schema_version":1,"revision":null,"data":{"topic":"nodus","help":"用法及可用命令"}}
+{"ok":true,"schema_version":1,"revision":null,"data":{"topic":"nodus","help":"Usage: nodus [global options] <command> ..."}}
 ```
 
 参数错误示例：
 
 ```json
-{"ok":false,"schema_version":1,"error":{"code":null,"name":"UsageError","message":"缺少子命令","phase":"cli-parse","origin":"cli","exit_code":2}}
+{"ok":false,"schema_version":1,"error":{"code":null,"name":"UsageError","message":"Unrecognized command","recovery_hint":"Run nodus --help to see available commands.","phase":"cli-parse","origin":"cli","exit_code":2}}
 ```
 
 成功对象包含 `ok`、`schema_version`、`revision` 和 `data`，其中 `data` 的结构随命令而定。离线命令的 `revision` 为 `null`。失败对象包含 `ok`、`schema_version` 和 `error`，其中 `error` 始终包含示例中的六个字段。无 Core 错误码时 `code` 为 `null`。存在相应信息时输出 `params`、`issues` 和 `recovery_hint`，仅在诊断被截断时输出 `issues_truncated: true`。由 Core 提供的问题位置可包含 `field`、`line`、`column` 和 `utf16_offset`。自动化应依据机器字段及退出码判断结果。
@@ -152,9 +154,37 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 | `mesh status --network HANDLE` | IPC查询 | 返回当前节点真实状态；公开身份位于data.static_nodus.local_node_public_key |
 | `mesh peer --network HANDLE --public-key KEY [--endpoint IP:PORT] --allow true\|false` | IPC变更 | 委派Core peer_set，仅操作配置已固定的远端；所有参数按表中顺序；不隐式授予管理、转发、出口或中继权限 |
 | `mesh handshake --network HANDLE --public-key KEY` | IPC变更 | 只提交Core握手；认证完成另查状态，不以请求成功冒充连通 |
+| `mesh admin --network HANDLE --public-key KEY --allow true\|false` | IPC变更 | 由本机服务账号对已有连接授权的节点显式授予或撤销管理员权限，参数按列出顺序，成功返回当前管理员列表 |
+| `mesh admins --network HANDLE` | IPC查询 | 返回 `data.administrators`，每项含 public_key 和 generation。连接授权本身不授予管理权限 |
+| `mesh access-status --network HANDLE` | IPC查询 | 查询本机 SSH／远程桌面服务状态及当前有效访客密钥指纹（不含明文） |
+| `mesh access-set --network HANDLE --service ssh\|remote_desktop --enabled true\|false [--target IP:PORT] [--protocol rdp\|vnc] [--allow-peer KEY]...` | IPC变更 | 显式开启或关闭本机 SSH／远程桌面代理；配置变更立即断开旧代次活动会话 |
+| `mesh guest-grant --network HANDLE --service ssh\|remote_desktop --ttl-minutes N --output FILE` | IPC变更 | 按正整数分钟签发，仅写入新建的 0600 私有文件，公开回执不含密钥 |
+| `mesh guest-renew --network HANDLE --service ssh\|remote_desktop --fingerprint FP --extend-minutes N` | IPC变更 | 按指纹对未过期的临时访客密钥原地顺延有效期并同步延长活动访客会话（不断链） |
+| `mesh guest-revoke --network HANDLE --service ssh\|remote_desktop [--fingerprint FP]` | IPC变更 | 按指纹（缺省为该服务全部）撤销临时访客密钥并立即断开对应访客会话，不影响默认节点公钥会话 |
+| `mesh access-query --network HANDLE --public-key KEY [--timeout-ms MS]` | IPC查询 | 查询远端节点已开启的 SSH／远程桌面服务清单（默认 3000ms，允许 1–5000ms，全局 --timeout 至少多留 2 秒，否则在连接前退出 2） |
+| `mesh forward-start --network HANDLE --public-key KEY --service ssh\|remote_desktop --bind 127.0.0.1:PORT [--access-key-file FILE]` | IPC变更 | 启动本地回环 TCP 转发器供系统 `ssh`／RDP／VNC 客户端接入；访客密钥仅通过 0600 私有文件传入，禁止命令行明文 `--access-key`／`--guest-key` |
+| `mesh forward-stop --network HANDLE --id ID` / `mesh forwards --network HANDLE` | IPC变更／查询 | 停止或列出活动本地回环转发器 |
 | `mesh stop --network HANDLE` | IPC变更 | Core确认节点关闭及资源释放；不删除配置或身份 |
 
 `mesh init` 的名称默认 local、监听 IP 默认 0.0.0.0；其他要求必填的命令保持各自语义，配置解析及名称校验由Core负责。输出文件存在、目录权限不符、生成失败均不覆盖旧文件。发布后同步失败可能返回UnconfirmedOutcome，须检查原目标，不自动重试生成身份。HANDLE是Core本次启动返回的network_id，不是共享网络名称或可跨实例使用的身份。
+
+### 远程管理的权限与回执
+
+这些命令要求访问本机守护进程的同 UID 控制端点。`--network` 使用运行句柄，`--public-key` 使用已配置的对端公钥。授权与撤销经 Core 确认后返回 0。授权限于当前连接代次。服务默认关闭，启用时提供 `--target IP:PORT`，远程桌面协议默认 RDP。`access-set`、`access-status`、续期及撤销返回 `data.remote_access`，含当前有效指纹。`access-query` 成功返回 `data.remote_access_services`。
+
+`guest-grant` 要求输出目录由服务账号所有且仅该账号可访问。已有目标在签发前拒绝。成功回执为 `data.network_id` 和 `data.remote_access_guest` 的 `service`、`fingerprint`、`ttl_minutes`。授权过期、撤销或节点关闭后文件仍存在，须按凭据保管。
+
+守护进程在输出目录中以 `O_TMPFILE` 创建匿名文件，写入并同步后经 `/proc/self/fd` 和 `linkat` 发布。文件系统不支持匿名文件时，在签发前失败。签发期间若出现同名文件，发布会失败并保留该文件。成功前同步父目录并核对目标身份和权限。
+
+Core 已签发但交付失败时退出 1。人类模式在 stderr 提示失败步骤、主因和精确撤销命令。JSON 的 `error.phase` 为 `guest-delivery`，`error.params` 包含 `network_id`、`service`、`fingerprint`、`issued`、`published`、`step`、`os_error` 和 `cleanup`。`published=true` 表示已建立文件链接，后续目录同步或目标核验可能仍失败，不能据此认定文件可用。未发布时关闭匿名文件，已发布时不按路径删除。两种情况都不会自动撤销授权。
+
+按本次回执填写下列三个参数，只撤销新增授权。若未取得指纹，先运行 `mesh access-status` 核对。切勿省略 `--fingerprint`，否则会撤销该服务的全部访客密钥。结果未确认时不要直接重签。
+
+```bash
+nodus mesh guest-revoke --network HANDLE --service SERVICE --fingerprint FP
+```
+
+`forward-start` 仅接受回环地址。`data.remote_access_forward` 返回 `forward_id`、`listen_addr`、`peer_id`、`service`，仅确认本机监听成功。`forwards` 返回 `data.remote_access_forwards`。停止时传入 `--id`。明文密钥选项退出 5。已发送变更但丢失回执时退出 8，先查询原实例。业务拒绝保留 Core 码，按第 1 节映射退出码。
 
 旧`mesh start --network`、`--state-dir`、`--purge-identity`及目录登记JSON已移除，不提供兼容层。初始化不代表连接成功，节点连接授权不等于管理员授权。主配置修订与节点生命周期分别管理。
 

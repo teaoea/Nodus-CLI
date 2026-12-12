@@ -137,8 +137,8 @@ def rollback(root):
         broken[str(configuration)]['expected_public_key']='mismatch'
         identity.write_text(json.dumps(broken))
         refused=install(healthy)
-        assert refused.returncode!=0 and '设备自启核验失败' in refused.stderr,refused.stderr
-        assert pid(unit)==original_pid and '正在恢复' not in refused.stderr
+        assert refused.returncode!=0 and 'Device autostart verification failed' in refused.stderr,refused.stderr
+        assert pid(unit)==original_pid and 'Restoring previous deployment' not in refused.stderr
         assert json.loads(cli('status').stdout)['data']['nodes'][0]['static_nodus']['local_node_public_key']==initialized['public_key']
         identity.write_bytes(before)
         print('invalid_device_record_preserves_active_node_before_stop=PASS',flush=True)
@@ -166,8 +166,8 @@ def rollback(root):
             cmd('systemctl','daemon-reload')
             active=pid(unit)
             refused=cmd('bash',str(script),'--binary',str(healthy),'--memory-budget','128MiB',check=False)
-            assert refused.returncode!=0 and '启动行被覆盖' in refused.stderr,refused.stderr
-            assert pid(unit)==active and '正在恢复' not in refused.stderr
+            assert refused.returncode!=0 and 'ExecStart is overridden' in refused.stderr,refused.stderr
+            assert pid(unit)==active and 'Restoring previous deployment' not in refused.stderr
             assert installed_unit.read_text()==customized and override.read_text()==replacement
             assert sha(configuration)==config and identity.read_bytes()==before
             assert json.loads(cli('status').stdout)['data']['root_memory_budget_bytes'] is None
@@ -185,7 +185,7 @@ def rollback(root):
         configuration.rename(saved_configuration)
         try:
             missing=install(old)
-            assert missing.returncode!=0 and '配置缺失' in missing.stderr
+            assert missing.returncode!=0 and 'Missing configuration' in missing.stderr
             assert not configuration.exists()
         finally:
             saved_configuration.rename(configuration)
@@ -202,7 +202,7 @@ def rollback(root):
         (resources/'manifest.json').write_text(json.dumps(manifest))
         assert sha(resources/core_name)!=original_core
         failed=install(candidate);assert failed.returncode!=0
-        assert '已恢复发布前状态' in failed.stderr and '回滚未确认' not in failed.stderr
+        assert 'Previous deployment restored' in failed.stderr and 'Rollback unconfirmed' not in failed.stderr
         cli('status');assert identity.read_bytes()==before and sha(configuration)==config
         assert sha(installed_core)==original_core
         assert not [p for p in base.glob('.install.*') if p.is_dir()]
@@ -210,7 +210,7 @@ def rollback(root):
         cmd('systemctl','stop',unit)
         assert json.loads(cli('config','path','--service',unit).stdout)['data']['path']==str(configuration)
         failed=install(candidate);assert failed.returncode!=0
-        assert '已恢复发布前状态' in failed.stderr
+        assert 'Previous deployment restored' in failed.stderr
         assert cmd('systemctl','is-active',unit,check=False).stdout.strip()=='inactive'
         assert cmd('systemctl','is-enabled',unit).stdout.strip()=='enabled'
         assert identity.read_bytes()==before and sha(installed_core)==original_core
@@ -223,7 +223,7 @@ def rollback(root):
             time.sleep(.1)
         assert result.returncode==0
         failed=install(bad);assert failed.returncode!=0
-        assert '回滚未确认' in failed.stderr and '已恢复发布前状态' not in failed.stderr
+        assert 'Rollback unconfirmed' in failed.stderr and 'Previous deployment restored' not in failed.stderr
         recovery=[p for p in base.glob('.install.*') if p.is_dir()];assert len(recovery)==1
         assert (recovery[0]/'previous-nodus').exists() and (recovery[0]/('previous-'+unit)).exists()
         assert sha(recovery[0]/'previous-nodus')==sha(old)

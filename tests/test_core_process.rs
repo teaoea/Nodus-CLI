@@ -193,7 +193,7 @@ fn assert_unconfirmed(result: &std::process::Output) -> Value {
         body["error"]["recovery_hint"]
             .as_str()
             .unwrap()
-            .contains("回收已确认")
+            .contains("exit confirmed")
     );
     body
 }

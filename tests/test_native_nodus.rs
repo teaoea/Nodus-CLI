@@ -878,3 +878,303 @@ fn autostart_rejects_wrong_key_and_removed_commands() {
         assert_eq!(lab.cli(&args).status.code(), Some(2));
     }
 }
+
+/// 两个本机节点仅使用回环地址，目标是测试监听器，不依赖真实 SSH 账号。
+#[test]
+fn remote_management_lifecycle() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let mut a = Lab::new();
+    let mut b = Lab::new();
+    let profile = a.dir.join("pair.yaml");
+    let path = profile.to_str().unwrap();
+    let first = data(a.cli(&["mesh", "init", "--name", "a", "--profile", path]));
+    let second=nodus_cli::core_process::once(serde_json::json!({"op":"prepare_profile","request":{"profile_yaml":fs::read_to_string(&profile).unwrap(),"local":{"name":"b"}}})).unwrap();
+    let ak = first["public_key"].as_str().unwrap();
+    let bk = second["local_public_key"].as_str().unwrap();
+    let mut doc = second["profile_document"].clone();
+    for node in doc["nodus"].as_array_mut().unwrap() {
+        node["peers"] = serde_json::json!([if node["name"] == "a" { bk } else { ak }]);
+    }
+    fs::write(&profile, doc.to_string()).unwrap();
+    a.start();
+    b.start();
+    let start = |lab: &Lab, name: &str| {
+        data(lab.online(&[
+            "mesh",
+            "start",
+            "--profile",
+            path,
+            "--name",
+            name,
+            "--bind",
+            "127.0.0.1",
+        ]))
+    };
+    let na = start(&a, "a");
+    let nb = start(&b, "b");
+    let ah = na["network_id"].as_str().unwrap();
+    let bh = nb["network_id"].as_str().unwrap();
+    let call = |lab: &Lab, h: &str, action: &str, opts: &[&str]| {
+        let mut args = vec!["mesh", action, "--network", h];
+        args.extend(opts);
+        let o = lab.online(&args);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("nodus-guest:"));
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("nodus-guest:"));
+        o
+    };
+    let aa = |op: &str, args: &[&str]| call(&a, ah, op, args);
+    let bb = |op: &str, args: &[&str]| call(&b, bh, op, args);
+    for (lab, h, k, n) in [(&a, ah, bk, &nb), (&b, bh, ak, &na)] {
+        data(call(
+            lab,
+            h,
+            "peer",
+            &[
+                "--public-key",
+                k,
+                "--endpoint",
+                n["static_nodus"]["endpoint"].as_str().unwrap(),
+                "--allow",
+                "true",
+            ],
+        ));
+    }
+    for allow in ["true", "false"] {
+        data(aa("admin", &["--public-key", bk, "--allow", allow]));
+        let admins = data(aa("admins", &[]));
+        assert_eq!(
+            admins["administrators"].to_string().contains(bk),
+            allow == "true"
+        );
+    }
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    data(aa(
+        "access-set",
+        &[
+            "--service=ssh",
+            "--enabled=true",
+            "--target",
+            &target.local_addr().unwrap().to_string(),
+        ],
+    ));
+    let file = a.dir.join("guest");
+    let f = file.to_str().unwrap();
+    let grant = || {
+        aa(
+            "guest-grant",
+            &["--service", "ssh", "--ttl-minutes", "1", "--output", f],
+        )
+    };
+    let receipt = data(grant());
+    let fp = receipt["remote_access_guest"]["fingerprint"]
+        .as_str()
+        .unwrap();
+    assert!(receipt["remote_access_guest"].get("guest_key").is_none());
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let original = fs::read(&file).unwrap();
+    assert!(original.starts_with(b"nodus-guest:"));
+    assert!(!grant().status.success());
+    assert!(fs::read(&file).unwrap() == original);
+    // 只暂停本测试独占的对端 Core，保留已握手通道并制造无业务回执的场景。
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let core_pid = |lab: &Lab| {
+        let pid = lab.daemon.as_ref().unwrap().id();
+        let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+        Pid::from_raw(children.trim().parse().unwrap())
+    };
+    struct Resume(Pid);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let _ = kill(self.0, Signal::SIGCONT);
+        }
+    }
+    // 确认预检完成且 Core 还未回复，再放入用户文件。分别走签发成功和服务关闭两条路径。
+    let pid = a.daemon.as_ref().unwrap().id();
+    let pending = || {
+        fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .flatten()
+            .any(|fd| {
+                fs::read_link(fd.path()).is_ok_and(|target| {
+                    target.starts_with(&a.dir) && target.to_string_lossy().ends_with(" (deleted)")
+                })
+            })
+    };
+    for service in ["ssh", "remote_desktop"] {
+        let target = a.dir.join(service);
+        let out = std::thread::scope(|scope| {
+            let remote = core_pid(&a);
+            kill(remote, Signal::SIGSTOP).unwrap();
+            let paused = Resume(remote);
+            let issuing = scope.spawn(|| {
+                aa(
+                    "guest-grant",
+                    &[
+                        "--service",
+                        service,
+                        "--ttl-minutes",
+                        "1",
+                        "--output",
+                        target.to_str().unwrap(),
+                    ],
+                )
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !pending() {
+                assert!(Instant::now() < deadline, "missing anonymous guest file");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!target.exists());
+            fs::write(&target, b"user data").unwrap();
+            drop(paused);
+            issuing.join().unwrap()
+        });
+        assert!(!out.status.success());
+        assert!(fs::read(target).unwrap() == b"user data");
+        assert!(!pending());
+        let err = &serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"];
+        if service == "ssh" {
+            assert_eq!(err["phase"], "guest-delivery");
+            let params = &err["params"];
+            assert_eq!(params["network_id"], ah);
+            assert_eq!(params["service"], service);
+            assert_eq!(params["step"], "publish");
+            assert_eq!(params["issued"], true);
+            assert_eq!(params["published"], false);
+            assert_eq!(params["os_error"], nix::errno::Errno::EEXIST as i32);
+            let failed = params["fingerprint"].as_str().unwrap();
+            assert_ne!(failed, fp);
+            assert!(data(aa("access-status", &[])).to_string().contains(failed));
+            data(aa(
+                "guest-revoke",
+                &["--service", service, "--fingerprint", failed],
+            ));
+            let current = data(aa("access-status", &[])).to_string();
+            assert!(current.contains(fp) && !current.contains(failed));
+        } else {
+            assert_eq!(err["origin"], "core");
+            assert_ne!(err["phase"], "guest-delivery");
+        }
+    }
+    let renew = |id: &str, min: &str| {
+        aa(
+            "guest-renew",
+            &[
+                "--service",
+                "ssh",
+                "--fingerprint",
+                id,
+                "--extend-minutes",
+                min,
+            ],
+        )
+    };
+    assert_eq!(renew(fp, "0").status.code(), Some(2));
+    assert!(!renew("wrong", "1").status.success());
+    assert!(data(aa("access-status", &[])).to_string().contains(fp));
+    data(bb("handshake", &["--public-key", ak]));
+    std::thread::sleep(Duration::from_millis(350));
+    let query = data(bb("access-query", &["--public-key", ak]));
+    assert!(query["remote_access_services"].to_string().contains("ssh"));
+    let forward = || {
+        bb(
+            "forward-start",
+            &[
+                "--public-key",
+                ak,
+                "--service",
+                "ssh",
+                "--bind",
+                "127.0.0.1:0",
+                "--access-key-file",
+                f,
+            ],
+        )
+    };
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!forward().status.success());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let info = data(forward());
+    let addr = info["remote_access_forward"]["listen_addr"]
+        .as_str()
+        .unwrap();
+    let id = info["remote_access_forward"]["forward_id"].to_string();
+    assert!(data(bb("forwards", &[])).to_string().contains(addr));
+    let mut client = TcpStream::connect(addr).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut server = loop {
+        if let Ok((s, _)) = target.accept() {
+            break s;
+        }
+        assert!(Instant::now() < end, "转发未连接回环监听器");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    for i in [1, 2] {
+        if i == 2 {
+            data(renew(fp, "1"));
+        }
+        client.write_all(&[i]).unwrap();
+        let mut buf = [0];
+        server.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, [i]);
+    }
+    data(aa(
+        "guest-revoke",
+        &["--service", "ssh", "--fingerprint", fp],
+    ));
+    assert!(!renew(fp, "1").status.success());
+    assert!(!data(aa("access-status", &[])).to_string().contains(fp));
+    data(bb("forward-stop", &["--id", &id]));
+    assert!(!data(bb("forwards", &[])).to_string().contains(addr));
+    let remote = core_pid(&a);
+    let local = core_pid(&b);
+    kill(remote, Signal::SIGSTOP).unwrap();
+    let paused = Resume(remote);
+    for ms in [3000u64, 5000] {
+        let start = Instant::now();
+        let out = if ms == 3000 {
+            bb("access-query", &["--public-key", ak])
+        } else {
+            bb("access-query", &["--public-key", ak, "--timeout-ms=5000"])
+        };
+        assert_eq!(out.status.code(), Some(1));
+        let error = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        assert_eq!(error["error"]["origin"], "core");
+        assert!(start.elapsed() >= Duration::from_millis(ms - 100));
+        assert_eq!(core_pid(&b), local);
+        assert_eq!(data(bb("status", &[]))["static_nodus"]["running"], true);
+        data(bb("admin", &["--public-key", ak, "--allow", "false"]));
+    }
+    drop(paused);
+    assert_eq!(
+        bb("access-query", &["--public-key", ak, "--timeout-ms=5001"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        b.online(&[
+            "--timeout",
+            "4s",
+            "mesh",
+            "access-query",
+            "--network",
+            bh,
+            "--public-key",
+            ak
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert!(TcpListener::bind(addr).is_ok());
+}

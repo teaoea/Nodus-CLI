@@ -393,3 +393,142 @@ fn v5_hello_rejects_mutation_before_request() {
     assert_eq!(error["error"]["name"], "ProtocolIncompatible");
     server.join().unwrap();
 }
+
+#[test]
+fn remote_options_preserve_literal_values_and_ipc_outcomes() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let fixture = Fixture::new();
+    let path = fixture.dir.join("alternate.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let server = thread::spawn(move || {
+        for version in [7, 8, 8, 8, 8] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let hello =
+                serde_json::to_vec(&serde_json::json!({"version":version,"instance":"fixture"}))
+                    .unwrap();
+            stream
+                .write_all(&(hello.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&hello).unwrap();
+            if version == 7 {
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                continue;
+            }
+            let mut len = [0; 4];
+            stream.read_exact(&mut len).unwrap();
+            let mut request = vec![0; u32::from_be_bytes(len) as usize];
+            stream.read_exact(&mut request).unwrap();
+            let body: Value = serde_json::from_slice(&request).unwrap();
+            let action = &body["action"];
+            assert_eq!(action["network_id"], "probe");
+            match action["operation"].as_str().unwrap() {
+                "mesh_administrator" => assert_eq!(action["public_key"], "--socket"),
+                "mesh_guest_renew" => assert_eq!(action["fingerprint"], "--json"),
+                "mesh_access_set" => assert_eq!(action["allow_peer_keys"][0], "--quiet"),
+                "mesh_forward_start" => assert!(
+                    action["access_key_file"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("/--json")
+                ),
+                _ => panic!("unexpected operation"),
+            }
+            // 已收到变更请求但不发送回执，客户端必须报告结果未确认。
+        }
+    });
+    for (args, code) in [
+        (vec!["admin", "--public-key", "key", "--allow", "true"], 7),
+        (vec!["admin", "--public-key", "--socket", "--allow=true"], 8),
+        (
+            vec![
+                "guest-renew",
+                "--service=ssh",
+                "--fingerprint",
+                "--json",
+                "--extend-minutes=1",
+            ],
+            8,
+        ),
+        (
+            vec![
+                "access-set",
+                "--service=ssh",
+                "--enabled=true",
+                "--allow-peer",
+                "--quiet",
+            ],
+            8,
+        ),
+        (
+            vec![
+                "forward-start",
+                "--public-key=peer",
+                "--service=ssh",
+                "--bind=127.0.0.1:0",
+                "--access-key-file",
+                "--json",
+            ],
+            8,
+        ),
+    ] {
+        let out = fixture
+            .command()
+            .args(["mesh", args[0], "--network=probe"])
+            .args(&args[1..])
+            .arg("--socket")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            envelope(&out, code)["error"]["name"],
+            if code == 7 {
+                "ProtocolIncompatible"
+            } else {
+                "UnconfirmedOutcome"
+            }
+        );
+    }
+    server.join().unwrap();
+    for args in [
+        vec!["admin", "--network", "probe", "--public-key"],
+        vec![
+            "admin",
+            "--network",
+            "probe",
+            "--public-key",
+            "--",
+            "--allow",
+            "true",
+        ],
+        vec![
+            "guest-grant",
+            "--network",
+            "probe",
+            "--service=ssh",
+            "--ttl-minutes=1",
+        ],
+        vec![
+            "guest-renew",
+            "--network",
+            "probe",
+            "--service=ssh",
+            "--fingerprint",
+            "--",
+        ],
+    ] {
+        let mut cmd = fixture.command();
+        cmd.arg("mesh").args(args);
+        envelope(&cmd.output().unwrap(), 2);
+    }
+    for flag in ["--access-key", "--guest-key"] {
+        envelope(
+            &fixture.call(&["mesh", "forward-start", flag, "forbidden"]),
+            5,
+        );
+    }
+}

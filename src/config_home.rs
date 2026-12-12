@@ -28,7 +28,9 @@ pub(crate) fn default_path() -> Result<PathBuf, CliError> {
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join(".config"))
         })
-        .ok_or_else(|| CliError::usage("无法定位用户配置目录，请指定 --config"))?;
+        .ok_or_else(|| {
+            CliError::usage("Cannot locate the user configuration directory. Specify --config.")
+        })?;
     resolve_authorized_path(&directory.join("nodus").join("config.yaml"))
 }
 
@@ -40,7 +42,7 @@ pub(crate) fn service_config(unit: &str) -> Result<PathBuf, CliError> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(&c))
     {
-        return Err(CliError::usage("需要有效的 systemd 服务名"));
+        return Err(CliError::usage("Expected a valid systemd service name"));
     }
     let object = systemd(&[
         "call",
@@ -65,7 +67,7 @@ pub(crate) fn service_config(unit: &str) -> Result<PathBuf, CliError> {
 fn service_error() -> CliError {
     CliError::deployment_failed(
         "service-config",
-        "无法确定 systemd 服务的 --config，请检查服务启动参数和 busctl，或显式指定 --config",
+        "Cannot determine the systemd --config path. Check ExecStart and busctl or specify --config.",
     )
 }
 
@@ -146,7 +148,7 @@ pub(crate) fn initialize(explicit: Option<&Path>) -> Result<Initialized, CliErro
     let path = explicit.map_or_else(default_path, resolve_authorized_path)?;
     let parent = path
         .parent()
-        .ok_or_else(|| CliError::usage("配置路径缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Configuration path has no parent directory"))?;
     if explicit.is_none() && !installed() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -155,14 +157,16 @@ pub(crate) fn initialize(explicit: Option<&Path>) -> Result<Initialized, CliErro
             .map_err(config_io)?;
         crate::security::verify_private_directory(parent)?;
     } else if !parent.is_dir() {
-        return Err(CliError::usage("显式配置路径的父目录必须已存在"));
+        return Err(CliError::usage(
+            "The parent directory of an explicit configuration path must exist",
+        ));
     }
     let uid = nix::unistd::geteuid().as_raw();
     let existing = || match fs::symlink_metadata(&path) {
         Ok(info) if info.is_file() && info.nlink() == 1 && info.uid() == uid => Ok(true),
         Ok(_) => Err(CliError::permission_denied(
             "config-init",
-            "现有目标必须是当前用户所有的单链接普通文件",
+            "The existing target must be a regular file owned by this user with one link",
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(config_io(e)),
@@ -224,7 +228,7 @@ pub(crate) fn initialize(explicit: Option<&Path>) -> Result<Initialized, CliErro
 
 fn config_io(error: io::Error) -> CliError {
     if error.kind() == io::ErrorKind::PermissionDenied {
-        CliError::permission_denied("config-init", "无法写入默认配置")
+        CliError::permission_denied("config-init", "Cannot write the default configuration")
     } else {
         CliError::io("config-init", error)
     }

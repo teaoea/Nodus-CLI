@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在开发机独立构建 Linux CLI，将已有 Core 二进制与许可一并打包。"""
+"""Build Linux CLI and package the existing Core binary and licenses."""
 import argparse
 import hashlib
 import json
@@ -13,41 +13,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def validate_core_resources(root, arch):
-    """按固定资产清单核对 Core 与实际构建组件的原文，缺失或篡改即阻止分发。"""
+    """Verify Core and license texts against the manifest before distribution."""
     resources = root / 'core' / '1.0.0'
     manifest = json.loads((resources / 'manifest.json').read_text())
     name = 'nodus-core-linux-' + arch + '-gnu'
     for filename in [name, 'LICENSE']:
         source = resources / filename
         if source.is_symlink() or not source.is_file():
-            raise ValueError('Core 资源不是普通文件：' + filename)
+            raise ValueError('Core resource is not a regular file: ' + filename)
         if hashlib.sha256(source.read_bytes()).hexdigest() != manifest['files'][filename]['sha256']:
-            raise ValueError('Core 资源与清单不一致：' + filename)
+            raise ValueError('Core resource differs from manifest: ' + filename)
     components = manifest['files'][name].get('third_party_components')
     inventory = manifest.get('third_party')
     if not isinstance(inventory, dict) or not isinstance(components, list) or not components:
-        raise ValueError('缺少随附 Core 的第三方许可清单')
+        raise ValueError('Missing third-party license manifest for Core')
     if len(set(components)) != len(components):
-        raise ValueError('Core 第三方组件清单重复')
+        raise ValueError('Duplicate Core component records')
     if (root / 'licence').is_symlink():
-        raise ValueError('licence 必须为实际目录')
+        raise ValueError('licence must be a real directory')
     for identity in components:
         component = inventory.get(identity)
         if not isinstance(component, dict) or identity != component.get('name', '') + '@' + component.get('version', ''):
-            raise ValueError('Core 组件许可记录缺失或版本不一致：' + identity)
+            raise ValueError('Missing or mismatched Core component license record: ' + identity)
         files = component.get('files')
         if not isinstance(files, dict) or not files:
-            raise ValueError('Core 组件缺少许可原文：' + identity)
+            raise ValueError('Missing Core component license text: ' + identity)
         for filename, expected in files.items():
             relative = Path(filename)
             prefix = ('licence', component['name'] + '-' + component['version'])
             if relative.is_absolute() or '..' in relative.parts or relative.parts[:2] != prefix:
-                raise ValueError('Core 许可路径越界：' + filename)
+                raise ValueError('Core license path outside the allowed directory: ' + filename)
             source = root / relative
             if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((root / 'licence').resolve()):
-                raise ValueError('Core 许可原文缺失或路径无效：' + filename)
+                raise ValueError('Missing or invalid Core license path: ' + filename)
             if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
-                raise ValueError('Core 许可原文与清单不一致：' + filename)
+                raise ValueError('Core license text differs from manifest: ' + filename)
     return resources, manifest
 
 
@@ -55,26 +55,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arch', required=True, choices=['arm64', 'x86_64'])
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--check-resources', action='store_true', help='只核对 Core 资产及随附第三方许可，不构建')
+    parser.add_argument('--check-resources', action='store_true', help='Check Core assets and licenses without building')
     args = parser.parse_args()
     try:
         resources, manifest = validate_core_resources(ROOT, args.arch)
     except (ValueError, KeyError, OSError, TypeError) as error:
         parser.error(str(error))
     if args.check_resources:
-        print('Core 资产与该架构的全部随附许可校验通过')
+        print('Core assets and licenses verified for this architecture')
         return
     if args.output is None:
-        parser.error('构建发布包需要 --output')
+        parser.error('Packaging requires --output')
     output = args.output.absolute()
     if output.exists() or output.is_symlink():
-        parser.error('交付目录已经存在，禁止覆盖')
+        parser.error('Output directory already exists. Refusing to overwrite it.')
     target = {'arm64': 'aarch64', 'x86_64': 'x86_64'}[args.arch] + '-unknown-linux-gnu'
     metadata = json.loads(subprocess.check_output([
         'cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
         '--filter-platform', target], cwd=ROOT, text=True))
     if any(p['source'] is None and p['name'] != 'nodus-cli' for p in metadata['packages']):
-        parser.error('CLI 依赖图包含额外源码项目，拒绝打包')
+        parser.error('CLI dependencies include unexpected local source projects. Packaging aborted.')
     version = next(p['version'] for p in metadata['packages'] if p['name'] == 'nodus-cli')
     name = 'nodus-core-linux-' + args.arch + '-gnu'
     # 构建过程仅接触 CLI 和 registry 依赖，不查找或编译私有 Core 项目。

@@ -12,7 +12,7 @@
 //! - `security`：私有目录与 `0600` 密钥文件权限核验、受控环境变量读取与 `Zeroizing` 凭据托管（L0-03）。
 
 #[cfg(not(target_os = "linux"))]
-compile_error!("Nodus CLI 仅支持 Linux；请使用 Linux 目标构建并在 Linux 运行。");
+compile_error!("Nodus CLI requires a Linux build target and runtime.");
 
 #[cfg(target_os = "linux")]
 pub mod budget;

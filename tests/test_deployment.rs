@@ -224,7 +224,7 @@ fn invitation_child_errors_preserve_usage_permissions_and_committed_configuratio
         body["error"]["recovery_hint"]
             .as_str()
             .unwrap()
-            .contains("已生成")
+            .contains("Invitation created")
     );
     assert!(configuration.exists());
     assert!(!qr.exists());

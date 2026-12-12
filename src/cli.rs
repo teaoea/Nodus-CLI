@@ -82,7 +82,7 @@ impl GlobalOptions {
             }
         }
         Err(CliError::usage(
-            "未显式指定 `--socket <PATH>`，且环境变量 `XDG_RUNTIME_DIR` 未设置或为空",
+            "Specify --socket <PATH> or set XDG_RUNTIME_DIR",
         ))
     }
 }
@@ -188,18 +188,18 @@ pub struct ParsedInvocation {
 }
 
 #[derive(Clone, Copy)]
-enum OptionScope {
+enum OptionScope<'a> {
     Root,
     ConfigAction,
     OfflineConfig,
     Run,
     ControlGroup(&'static str),
-    ControlAction(&'static str, &'static str),
+    ControlAction(&'static str, &'a str),
     Deployment,
     Other,
 }
 
-impl OptionScope {
+impl OptionScope<'_> {
     fn for_command(command: &str) -> Self {
         match command {
             "config" => Self::ConfigAction,
@@ -240,8 +240,8 @@ fn is_forwarded_global(token: &str) -> bool {
 /// 按命令位置识别选项头。错误渲染、凭据检查和子命令全局选项提取共用值与终止符边界。
 fn scan_options<'a>(
     args: impl Iterator<Item = Option<&'a str>>,
-    mut scope: OptionScope,
-) -> impl Iterator<Item = (usize, OptionScope, &'a str, usize)> {
+    mut scope: OptionScope<'a>,
+) -> impl Iterator<Item = (usize, OptionScope<'a>, &'a str, usize)> {
     let mut args = args.enumerate().peekable();
     let mut root_shortcut = false;
     std::iter::from_fn(move || {
@@ -273,20 +273,7 @@ fn scan_options<'a>(
                     };
                 }
                 OptionScope::ControlGroup(group) if !is_forwarded_global(token) => {
-                    scope = match token {
-                        "start" | "status" | "stop" | "qr" if group == "mesh" => {
-                            OptionScope::ControlAction(
-                                group,
-                                match token {
-                                    "start" => "start",
-                                    "status" => "status",
-                                    "qr" => "qr",
-                                    _ => "stop",
-                                },
-                            )
-                        }
-                        _ => OptionScope::Other,
-                    };
+                    scope = OptionScope::ControlAction(group, token);
                 }
                 _ => {}
             }
@@ -322,9 +309,7 @@ pub fn detect_json_mode(args: &[String]) -> bool {
 pub fn parse_duration_flag(flag_name: &str, raw: &str) -> Result<Duration, CliError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(CliError::usage(format!(
-            "参数 `{flag_name}` 的时长不能为空"
-        )));
+        return Err(CliError::usage(format!("{flag_name} requires a duration")));
     }
     let split_idx = trimmed
         .find(|c: char| !c.is_ascii_digit())
@@ -332,28 +317,28 @@ pub fn parse_duration_flag(flag_name: &str, raw: &str) -> Result<Duration, CliEr
     let (num_part, unit_part) = trimmed.split_at(split_idx);
     if num_part.is_empty() {
         return Err(CliError::usage(format!(
-            "参数 `{flag_name}` 的时长 `{trimmed}` 缺少有效正整数"
+            "Expected a positive integer in '{trimmed}' for {flag_name}"
         )));
     }
-    let value: u64 = num_part
-        .parse()
-        .map_err(|_| CliError::usage(format!("参数 `{flag_name}` 的时长数值 `{num_part}` 溢出")))?;
+    let value: u64 = num_part.parse().map_err(|_| {
+        CliError::usage(format!(
+            "Duration '{num_part}' exceeds the range for {flag_name}"
+        ))
+    })?;
     if value == 0 {
-        return Err(CliError::usage(format!(
-            "参数 `{flag_name}` 的时长必须大于 0"
-        )));
+        return Err(CliError::usage(format!("{flag_name} must be positive")));
     }
     let millis = match unit_part.trim() {
         "ms" => value,
-        "" | "s" => value
-            .checked_mul(1000)
-            .ok_or_else(|| CliError::usage(format!("参数 `{flag_name}` 时长溢出")))?,
-        "m" => value
-            .checked_mul(60_000)
-            .ok_or_else(|| CliError::usage(format!("参数 `{flag_name}` 时长溢出")))?,
+        "" | "s" => value.checked_mul(1000).ok_or_else(|| {
+            CliError::usage(format!("Duration exceeds the range for {flag_name}"))
+        })?,
+        "m" => value.checked_mul(60_000).ok_or_else(|| {
+            CliError::usage(format!("Duration exceeds the range for {flag_name}"))
+        })?,
         other => {
             return Err(CliError::usage(format!(
-                "参数 `{flag_name}` 不支持时长单位 `{other}`（支持 ms、s、m）"
+                "Unsupported unit '{other}' for {flag_name}. Use ms, s or m."
             )));
         }
     };
@@ -414,18 +399,14 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             }
             "-h" | "--help" => {
                 if top_level_version {
-                    return Err(CliError::usage(
-                        "选项 `--help (-h)` 与 `--version (-V)` 不能同时指定",
-                    ));
+                    return Err(CliError::usage("Cannot combine --help and --version"));
                 }
                 top_level_help = true;
                 i += 1;
             }
             "-V" | "--version" => {
                 if top_level_help {
-                    return Err(CliError::usage(
-                        "选项 `--help (-h)` 与 `--version (-V)` 不能同时指定",
-                    ));
+                    return Err(CliError::usage("Cannot combine --help and --version"));
                 }
                 top_level_version = true;
                 i += 1;
@@ -433,7 +414,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             "--socket" => {
                 let val = next_flag_value(args, &mut i, "--socket")?;
                 if val.trim().is_empty() {
-                    return Err(CliError::usage("`--socket` 路径不能为空"));
+                    return Err(CliError::usage("--socket requires a nonempty path"));
                 }
                 let resolved = resolve_authorized_path(Path::new(&val))?;
                 global.socket = Some(resolved);
@@ -442,7 +423,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             "--config" => {
                 let val = next_flag_value(args, &mut i, "--config")?;
                 if val.trim().is_empty() {
-                    return Err(CliError::usage("`--config` 路径不能为空"));
+                    return Err(CliError::usage("--config requires a nonempty path"));
                 }
                 let resolved = resolve_authorized_path(Path::new(&val))?;
                 global.config = Some(resolved);
@@ -461,7 +442,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             _ if token.starts_with("--socket=") => {
                 let val = &token["--socket=".len()..];
                 if val.trim().is_empty() {
-                    return Err(CliError::usage("`--socket` 路径不能为空"));
+                    return Err(CliError::usage("--socket requires a nonempty path"));
                 }
                 global.socket = Some(resolve_authorized_path(Path::new(val))?);
                 i += 1;
@@ -469,7 +450,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             _ if token.starts_with("--config=") => {
                 let val = &token["--config=".len()..];
                 if val.trim().is_empty() {
-                    return Err(CliError::usage("`--config` 路径不能为空"));
+                    return Err(CliError::usage("--config requires a nonempty path"));
                 }
                 global.config = Some(resolve_authorized_path(Path::new(val))?);
                 i += 1;
@@ -486,13 +467,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             }
             _ if token.starts_with('-') => {
                 return Err(CliError::usage(format!(
-                    "未知的全局选项 `{token}`（使用 `nodus --help` 查看帮助）"
+                    "Unknown global option '{token}'. Run nodus --help for usage."
                 )));
             }
             _ => {
                 if top_level_version {
                     return Err(CliError::usage(format!(
-                        "`nodus --version` 不接受额外子命令或参数 `{token}`"
+                        "Unexpected argument '{token}' after nodus --version"
                     )));
                 }
                 positional.push(token.clone());
@@ -530,7 +511,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             "--socket" => {
                 let value = value()?;
                 if value.trim().is_empty() {
-                    return Err(CliError::usage("`--socket` 路径不能为空"));
+                    return Err(CliError::usage("--socket requires a nonempty path"));
                 }
                 global.socket = Some(resolve_authorized_path(Path::new(&value))?);
             }
@@ -543,9 +524,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
     filtered_sub_args.extend_from_slice(&subcommand_args[pending..]);
 
     if global.quiet && global.verbose {
-        return Err(CliError::usage(
-            "选项 `--quiet (-q)` 与 `--verbose (-v)` 冲突，不能同时指定",
-        ));
+        return Err(CliError::usage("Cannot combine --quiet and --verbose"));
     }
 
     if let Some(ref mem_raw) = raw_memory_budget {
@@ -561,11 +540,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             Some("tailnet") => HelpTopic::Tailnet,
             Some("invite") => HelpTopic::Invite,
             Some("qr") => HelpTopic::JoinQr,
-            Some(other) => {
-                return Err(CliError::usage(format!(
-                    "未知的帮助主题 `{other}`（使用 `nodus --help` 查看可用命令）"
-                )));
-            }
+            Some(_) => return Err(CliError::unknown_command()),
         };
         return Ok(ParsedInvocation {
             global,
@@ -576,7 +551,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
     if top_level_version {
         if let Some(extra) = positional.first() {
             return Err(CliError::usage(format!(
-                "`nodus --version` 不接受额外子命令或参数 `{extra}`"
+                "Unexpected argument '{extra}' after nodus --version"
             )));
         }
         return Ok(ParsedInvocation {
@@ -587,15 +562,19 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
 
     let Some(subcmd) = positional.first() else {
         return Err(CliError::usage(
-            "缺少子命令（使用 `nodus --help` 查看可用命令）",
+            "Missing command. Run nodus --help to see available commands.",
         ));
     };
 
     if subcmd == "mesh"
         && global.config.is_some()
-        && filtered_sub_args.iter().any(|arg| arg == "--profile")
+        && scan_options(
+            filtered_sub_args.iter().map(|s| Some(s.as_str())),
+            OptionScope::ControlGroup("mesh"),
+        )
+        .any(|(_, _, token, _)| token == "--profile" || token.starts_with("--profile="))
     {
-        return Err(CliError::usage("--config 与 --profile 不能同时指定"));
+        return Err(CliError::usage("Cannot combine --config and --profile"));
     }
     let command = match subcmd.as_str() {
         "help" => parse_help_subcommand(&filtered_sub_args, None)?,
@@ -653,7 +632,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 [flag, value] if flag == "--enabled" => Some(
                     value
                         .parse()
-                        .map_err(|_| CliError::usage("--enabled 需要 true 或 false"))?,
+                        .map_err(|_| CliError::usage("--enabled requires true or false"))?,
                 ),
                 _ => return Err(CliError::usage("mesh autostart [--enabled true|false]")),
             };
@@ -686,7 +665,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                     }
                     _ => {
                         return Err(CliError::usage(
-                            "mesh init 仅接受唯一的 --profile、--name、--bind",
+                            "mesh init accepts --profile, --name and --bind at most once each",
                         ));
                     }
                 }
@@ -708,13 +687,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 match flag.as_str() {
                     "--input" => input = Some(resolve_authorized_path(Path::new(&value))?),
                     "--output" => output = Some(resolve_authorized_path(Path::new(&value))?),
-                    _ => return Err(CliError::usage("mesh qr 只接受 --input 与 --output")),
+                    _ => return Err(CliError::usage("mesh qr accepts only --input and --output")),
                 }
                 i += 1;
             }
             Command::JoinQr {
-                input: input.ok_or_else(|| CliError::usage("缺少 --input"))?,
-                output: output.ok_or_else(|| CliError::usage("缺少 --output"))?,
+                input: input.ok_or_else(|| CliError::usage("Missing --input"))?,
+                output: output.ok_or_else(|| CliError::usage("Missing --output"))?,
             }
         }
         "stop" | "status" | "mesh" | "logs" | "diag" => {
@@ -723,14 +702,10 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             {
                 Command::Control(action)
             } else {
-                return Err(CliError::usage("未知的 Mesh 部署控制命令"));
+                return Err(CliError::unknown_command());
             }
         }
-        other => {
-            return Err(CliError::usage(format!(
-                "未知的子命令 `{other}`（使用 `nodus --help` 查看可用命令）"
-            )));
-        }
+        _ => return Err(CliError::unknown_command()),
     };
 
     Ok(ParsedInvocation { global, command })
@@ -739,7 +714,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
 fn flag_value<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a String, CliError> {
     args.get(index + 1)
         .filter(|value| value.as_str() != "--")
-        .ok_or_else(|| CliError::usage(format!("选项 `{flag}` 缺少参数值")))
+        .ok_or_else(|| CliError::usage(format!("Missing value for {flag}")))
 }
 
 fn next_flag_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, CliError> {
@@ -763,11 +738,7 @@ fn parse_help_subcommand(
             "tailnet" if topic.is_none() => topic = Some(HelpTopic::Tailnet),
             "invite" if topic.is_none() => topic = Some(HelpTopic::Invite),
             "qr" if topic.is_none() => topic = Some(HelpTopic::JoinQr),
-            other => {
-                return Err(CliError::usage(format!(
-                    "帮助命令收到未知主题或多余参数 `{other}`（可选主题：`version`、`config`）"
-                )));
-            }
+            _ => return Err(CliError::unknown_command()),
         }
     }
     Ok(Command::Help(topic.unwrap_or(HelpTopic::Root)))
@@ -786,7 +757,7 @@ fn parse_version_subcommand(args: &[String]) -> Result<Command, CliError> {
             continue;
         }
         return Err(CliError::usage(format!(
-            "`nodus version` 不接受额外参数 `{arg}`"
+            "Unexpected argument '{arg}' after nodus version"
         )));
     }
     Ok(if help {
@@ -799,14 +770,14 @@ fn parse_version_subcommand(args: &[String]) -> Result<Command, CliError> {
 fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Command, CliError> {
     let Some(first) = args.first() else {
         return Err(CliError::usage(
-            "`nodus config` 缺少子命令（可用子命令：`path`、`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
+            "Missing config command. Run nodus config --help for usage.",
         ));
     };
 
     let (action, start_idx, mut terminated) = if first == "--" {
         let Some(act) = args.get(1) else {
             return Err(CliError::usage(
-                "`nodus config` 缺少子命令（可用子命令：`path`、`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
+                "Missing config command. Run nodus config --help for usage.",
             ));
         };
         (act.as_str(), 2usize, true)
@@ -827,7 +798,7 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                 }
                 _ => {
                     return Err(CliError::usage(
-                        "config path [--service <UNIT>]，不能同时指定 --config 与 --service",
+                        "Use config path [--service <UNIT>]. Cannot combine --config and --service.",
                     ));
                 }
             };
@@ -843,7 +814,7 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                 if terminated {
                     if file_arg.is_some() {
                         return Err(CliError::usage(format!(
-                            "`nodus config {action}` 多余的位置参数 `{token}`"
+                            "Unexpected positional argument '{token}' for nodus config {action}"
                         )));
                     }
                     file_arg = Some(resolve_authorized_path(Path::new(token))?);
@@ -872,7 +843,9 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                     "--config" => {
                         let val = next_flag_value(args, &mut i, "--config")?;
                         if file_arg.is_some() {
-                            return Err(CliError::usage("不能重复指定配置文件路径"));
+                            return Err(CliError::usage(
+                                "Specify the configuration path only once",
+                            ));
                         }
                         file_arg = Some(resolve_authorized_path(Path::new(&val))?);
                         i += 1;
@@ -880,20 +853,22 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                     _ if token.starts_with("--config=") => {
                         let val = &token["--config=".len()..];
                         if file_arg.is_some() {
-                            return Err(CliError::usage("不能重复指定配置文件路径"));
+                            return Err(CliError::usage(
+                                "Specify the configuration path only once",
+                            ));
                         }
                         file_arg = Some(resolve_authorized_path(Path::new(val))?);
                         i += 1;
                     }
                     _ if token.starts_with('-') => {
                         return Err(CliError::usage(format!(
-                            "`nodus config {action}` 未知选项 `{token}`"
+                            "Unknown option '{token}' for nodus config {action}"
                         )));
                     }
                     _ => {
                         if file_arg.is_some() {
                             return Err(CliError::usage(format!(
-                                "`nodus config {action}` 多余的位置参数 `{token}`"
+                                "Unexpected positional argument '{token}' for nodus config {action}"
                             )));
                         }
                         file_arg = Some(resolve_authorized_path(Path::new(token))?);
@@ -911,7 +886,7 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                 (Some(a), Some(b)) if a == b => a,
                 (Some(_), Some(_)) => {
                     return Err(CliError::usage(
-                        "全局 `--config` 与子命令位置参数指定了不同的配置文件路径，存在冲突",
+                        "The --config path conflicts with the positional configuration path",
                     ));
                 }
                 (None, None) if crate::config_home::installed() => {
@@ -919,7 +894,7 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                 }
                 (None, None) => {
                     return Err(CliError::usage(format!(
-                        "`nodus config {action}` 缺少必填的 `<FILE>`（或 `--config <FILE>`）参数"
+                        "nodus config {action} requires <FILE> or --config <FILE>"
                     )));
                 }
             };
@@ -940,14 +915,12 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
             Ok(Command::ConfigInit)
         }
         "init" => Err(CliError::usage(
-            "config init 不接受额外参数，请使用全局 --config 指定路径",
+            "config init takes no extra arguments. Specify the path with global --config.",
         )),
         "apply" | "reload" | "current" => control::parse("config", args)?
             .map(Command::Control)
-            .ok_or_else(|| CliError::usage("无效的控制配置命令")),
-        other => Err(CliError::usage(format!(
-            "`nodus config` 未知子命令 `{other}`（可用子命令：`path`、`init`、`check`、`summary`）"
-        ))),
+            .ok_or_else(CliError::unknown_command),
+        _ => Err(CliError::unknown_command()),
     }
 }
 
@@ -960,7 +933,9 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
     while i < args.len() {
         let token = &args[i];
         if terminated {
-            return Err(CliError::usage(format!("`nodus run` 未知参数 `{token}`")));
+            return Err(CliError::usage(format!(
+                "Unknown argument '{token}' for nodus run"
+            )));
         }
         match token.as_str() {
             "--" => {
@@ -973,7 +948,7 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 if let Some(ref existing) = config_path
                     && existing != &resolved
                 {
-                    return Err(CliError::usage("不能指定多个冲突的 `--config` 路径"));
+                    return Err(CliError::usage("Conflicting --config paths"));
                 }
                 config_path = Some(resolved);
                 i += 1;
@@ -984,7 +959,7 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 if let Some(ref existing) = config_path
                     && existing != &resolved
                 {
-                    return Err(CliError::usage("不能指定多个冲突的 `--config` 路径"));
+                    return Err(CliError::usage("Conflicting --config paths"));
                 }
                 config_path = Some(resolved);
                 i += 1;
@@ -1000,7 +975,9 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 i += 1;
             }
             other => {
-                return Err(CliError::usage(format!("`nodus run` 未知参数 `{other}`")));
+                return Err(CliError::usage(format!(
+                    "Unknown argument '{other}' for nodus run"
+                )));
             }
         }
     }
@@ -1034,8 +1011,7 @@ where
         match os_arg.to_str() {
             Some(s) => utf8_args.push(s.to_owned()),
             None => {
-                let err =
-                    CliError::usage(format!("第 {} 个命令行参数不是有效的 UTF-8 编码", idx + 1));
+                let err = CliError::usage(format!("Argument {} is not valid UTF-8", idx + 1));
                 let _ = write_error(stdout, stderr, detect_json_mode_os(os_args), &err);
                 return err.exit_code;
             }
@@ -1152,7 +1128,7 @@ where
                 .map(|d| {
                     std::time::Instant::now()
                         .checked_add(d)
-                        .ok_or_else(|| CliError::usage("--duration 超出时钟范围"))
+                        .ok_or_else(|| CliError::usage("--duration exceeds the clock range"))
                 })
                 .transpose()?;
             let mut first = true;
@@ -1165,12 +1141,18 @@ where
                 let enabled = outcome.data["log_batch"]["enabled"]
                     .as_bool()
                     .ok_or_else(|| {
-                        CliError::protocol_incompatible("logs-follow", "Core未返回日志通道状态")
+                        CliError::protocol_incompatible(
+                            "logs-follow",
+                            "Core did not return log channel status",
+                        )
                     })?;
                 let count = outcome.data["log_batch"]["records"]
                     .as_array()
                     .ok_or_else(|| {
-                        CliError::protocol_incompatible("logs-follow", "Core未返回事件数组")
+                        CliError::protocol_incompatible(
+                            "logs-follow",
+                            "Core did not return an event array",
+                        )
                     })?
                     .len();
                 if first || count > 0 {
@@ -1240,7 +1222,7 @@ where
             api_token_file,
         } => {
             let timeout_ms = u64::try_from(inv.global.timeout.as_millis())
-                .map_err(|_| CliError::usage("获取凭据超时无法表示"))?;
+                .map_err(|_| CliError::usage("Credential timeout exceeds the clock range"))?;
             let data = crate::mesh_profile_store::fetch_tunnel(
                 profile,
                 name,
@@ -1379,9 +1361,9 @@ where
                 format!(
                     "{}：{}\n",
                     if result.created {
-                        "已创建配置"
+                        "Configuration created"
                     } else {
-                        "已保留配置"
+                        "Existing configuration preserved"
                     },
                     result.path.display()
                 )
@@ -1418,7 +1400,7 @@ where
             {
                 return Err(CliError::deployment_failed(
                     "status-budget",
-                    "运行实例的内存预算与请求不一致",
+                    "The running instance does not match the requested memory budget",
                 ));
             }
             write_control_result(stdout, json_mode, quiet, result)
@@ -1482,7 +1464,7 @@ fn render_config_check_human(report: &ConfigCheckReport, quiet: bool) -> String 
     }
     if let Some(ref s) = report.main_summary {
         format!(
-            "配置校验通过 ({}): {}\n  模式: {:?} | 监听端口: {} | 节点数: {} | 规则数: {} | 规则集: {} | DNS: {}\n",
+            "Configuration valid ({}): {}\n  Mode: {:?} | Port: {} | Nodes: {} | Rules: {} | Rule sets: {} | DNS: {}\n",
             report.kind.as_str(),
             report.path,
             s.mode,
@@ -1490,10 +1472,14 @@ fn render_config_check_human(report: &ConfigCheckReport, quiet: bool) -> String 
             s.node_count,
             s.rule_count,
             s.rule_provider_count,
-            if s.dns_enabled { "启用" } else { "关闭" }
+            if s.dns_enabled { "enabled" } else { "disabled" }
         )
     } else {
-        format!("配置校验通过 ({}): {}\n", report.kind.as_str(), report.path)
+        format!(
+            "Configuration valid ({}): {}\n",
+            report.kind.as_str(),
+            report.path
+        )
     }
 }
 
@@ -1506,48 +1492,56 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
             );
         }
         let mut out = format!(
-            "配置摘要: {}\n\
+            "Configuration: {}\n\
              ----------------------------------------\n\
-             路由模式:           {:?}\n\
-             混合监听端口:       {}\n\
-             系统代理:           {} (端口 {})\n\
-             局域网共享:         {} (端口 {})\n\
-             出站节点数:         {}\n\
-             内联规则数:         {}\n\
-             远程规则集数:       {}\n\
-             内置 DNS:           {} (超时 {}s)\n\
-             GeoIP 数据库:       {}\n\
-             TUN 接管意图:       {} (DNS 劫持 {})\n",
+             Routing mode:           {:?}\n\
+             Mixed port:       {}\n\
+             System proxy:           {} (port {})\n\
+             LAN sharing:         {} (port {})\n\
+             Outbound nodes:         {}\n\
+             Inline rules:         {}\n\
+             Rule sets:       {}\n\
+             Built-in DNS:           {} (timeout {}s)\n\
+             GeoIP database:       {}\n\
+             TUN requested:       {} (DNS interception {})\n",
             report.path,
             s.mode,
             s.port,
             if s.system_proxy_enabled {
-                "启用"
+                "enabled"
             } else {
-                "关闭"
+                "disabled"
             },
             s.system_proxy_port,
             if s.lan_share_enabled {
-                "启用"
+                "enabled"
             } else {
-                "关闭"
+                "disabled"
             },
             s.lan_share_port,
             s.node_count,
             s.rule_count,
             s.rule_provider_count,
-            if s.dns_enabled { "启用" } else { "关闭" },
+            if s.dns_enabled { "enabled" } else { "disabled" },
             s.dns_timeout_seconds,
-            if s.geoip_enabled { "启用" } else { "关闭" },
-            if s.tun_requested { "启用" } else { "关闭" },
-            if s.tun_dns_hijack_enabled {
-                "启用"
+            if s.geoip_enabled {
+                "enabled"
             } else {
-                "关闭"
+                "disabled"
+            },
+            if s.tun_requested {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            if s.tun_dns_hijack_enabled {
+                "enabled"
+            } else {
+                "disabled"
             },
         );
         if let Some(warn) = &s.rewrite_warning {
-            out.push_str(&format!("复写提示:           {warn:?}\n"));
+            out.push_str(&format!("Override warning: {warn:?}\n"));
         }
         out
     } else {
@@ -1559,87 +1553,97 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
 pub fn render_help(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Tailnet => {
-            "用法：nodus tailnet install --instance ID --kind tailscale|headscale [--login-server HTTPS] [--tailscale-bin FILE --tailscaled-bin FILE] [--port N]\nnodus tailnet status|start|stop|down|uninstall --instance ID\nnodus tailnet up --instance ID [--auth-key-file FILE]\n需要 root、systemd 和官方同版本 tailscale/tailscaled。各实例使用独立 userspace 网络栈、账号、Socket 与状态；安装不代表已登录。Headscale 可先部署，登录前须安装配置控制服务器。卸载保留身份。\n"
+            "Usage: nodus tailnet install --instance ID --kind tailscale|headscale [--login-server HTTPS] [--tailscale-bin FILE --tailscaled-bin FILE] [--port N]\nnodus tailnet status|start|stop|down|uninstall --instance ID\nnodus tailnet up --instance ID [--auth-key-file FILE]\nRequires root, systemd and matching official Tailscale binaries. Each instance has its own userspace network, account, socket and state. Configure Headscale before login. Uninstall preserves identity.\n"
         }
         HelpTopic::Invite => {
-            "用法：nodus invite create --id ID --node-id N --ipv4 IP --ipv6 IP --endpoint IP:PORT --expires-in SECONDS --output FILE [--rendezvous IP:PORT] [--listen IP:PORT] [--qr-output SVG]\nnodus invite export --id ID --output FILE [--qr-output SVG] [--rendezvous IP:PORT]\nnodus invite revoke --id ID\n管理已部署的 nodus-coordinator；root 自动以专用账号操作。输出父目录必须为该账号所有的私有目录。--database 和 --coordinator 可指定既有部署路径。登记密钥只写私有配置与二维码，不输出凭据。已绑定配置仅属于原节点。\n"
+            "Usage: nodus invite create --id ID --node-id N --ipv4 IP --ipv6 IP --endpoint IP:PORT --expires-in SECONDS --output FILE [--rendezvous IP:PORT] [--listen IP:PORT] [--qr-output SVG]\nnodus invite export --id ID --output FILE [--qr-output SVG] [--rendezvous IP:PORT]\nnodus invite revoke --id ID\nManage an existing nodus-coordinator. Root uses the service account. Use a private output directory owned by that account. Override paths with --database and --coordinator. Protect the configuration and QR code.\n"
         }
         HelpTopic::JoinQr => {
-            "用法：nodus mesh qr --input PRIVATE_JSON --output PRIVATE_SVG [--json]\n离线读取 App 入网 JSON 或 Core 启动部署 JSON，生成可扫描二维码。输入由调用账号所有且权限为 0600；输出位于该账号的私有目录，不覆盖已有文件。二维码可能包含登记凭据；不包含节点私钥。它不表示节点已入网，也不会跳过 HTTPS 证书验证。\n"
+            "Usage: nodus mesh qr --input PRIVATE_JSON --output PRIVATE_SVG [--json]\nCreate a QR code offline from private join JSON (mode 0600). Use a new file in a private directory. Protect the QR code as a credential. This does not join the network or bypass HTTPS verification.\n"
         }
         HelpTopic::Root => {
-            "Nodus CLI (nodus) — Linux Mesh 节点部署\n\
+            "Nodus CLI (nodus) - Linux Mesh node deployment\n\
              \n\
-             用法:\n\
-               nodus [全局选项] <子命令> [子命令选项] [参数]\n\
+             Usage:\n\
+               nodus [global options] <command> [options] [arguments]\n\
              \n\
-             当前可用子命令:\n\
+             Commands:\n\
                config check [FILE] [--kind <main|mesh>]\n\
-                                 [离线] 严格校验配置文件语法与语义，定位行列号与错误码\n\
+                                 Validate offline and report error codes and locations.\n\
                config summary [FILE] [--kind <main|mesh>]\n\
-                                 [离线] 输出无凭据只读配置摘要（节点数、规则数、监听端口、DNS 等）\n\
-               run [--config <FILE>] [--memory-budget <SIZE>] 启动用户态实例\n\
-               status | stop     [本地 IPC] 查看状态或停止实例\n\
-               config path [--service <UNIT>] 查看服务下次启动使用的主配置路径\n\
-               config init       [离线] 创建默认主配置，保留现有文件\n\
-               config current | reload | apply <FILE> [本地 IPC] 管理活动配置\n\
-               mesh autostart [--enabled true|false] [离线] 查询或设置设备自启，下次启动服务生效\n\
-               mesh inspect [--profile <YAML>] [离线] 查看节点稳定标识与连接信息，不输出私钥\n\
-               mesh init [--profile <YAML>] [--name <local>] [--bind <0.0.0.0>] [离线] 为服务主配置初始化私有身份，或创建指定的独立配置\n\
-               mesh remote-set [--profile <YAML>] --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   离线配置远程 WSS 节点\n\
-               mesh tunnel-set [--profile <YAML>] --name <NAME> --hostname <HOST> --token-file <FILE>   离线配置本地内建 Tunnel\n\
-               mesh tunnel-fetch [--profile <YAML>] --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core 自动获取并保存 Tunnel Token\n\
-               mesh tunnel-disable [--profile <YAML>] --name <NAME>   离线移除本地 Tunnel 配置\n\
-               mesh start [--profile <YAML>] [--name <NAME>] [--bind <IP>] [本地 IPC] 启动节点；返回当前运行句柄\n\
-               mesh status | stop --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
-               mesh handshake --network <HANDLE> --public-key <KEY> [本地 IPC] 提交 Core 握手；完成状态另查\n\
-               mesh peer --network <HANDLE> --public-key <KEY> [--endpoint <IP:PORT>] --allow <true|false> 显式授权\n\
-               tailnet install/status/up/down/start/stop/uninstall --instance <ID> 官方节点部署\n\
-               invite create/export/revoke             节点入网邀请\n\
-               mesh qr --input <FILE> --output <SVG>   导出私有入网二维码\n\
+                                 Show a read-only summary without credentials.\n\
+               run [--config <FILE>] [--memory-budget <SIZE>] Start a user-mode instance\n\
+               status | stop     Query or stop the running instance\n\
+               config path [--service <UNIT>] Show the configuration path for the next service start\n\
+               config init       Create the main configuration without overwriting existing files\n\
+               config current | reload | apply <FILE> Manage the active configuration\n\
+               mesh autostart [--enabled true|false] Read or set device autostart for the next service start\n\
+               mesh inspect [--profile <YAML>] Show public node and connection details\n\
+               mesh init [--profile <YAML>] [--name <local>] [--bind <0.0.0.0>] Initialize a device identity or create a separate profile\n\
+               mesh remote-set [--profile <YAML>] --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   Configure a remote WSS node offline\n\
+               mesh tunnel-set [--profile <YAML>] --name <NAME> --hostname <HOST> --token-file <FILE>   Configure a local tunnel offline\n\
+               mesh tunnel-fetch [--profile <YAML>] --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core Fetch and save a tunnel token via Core\n\
+               mesh tunnel-disable [--profile <YAML>] --name <NAME>   Remove local tunnel settings\n\
+               mesh start [--profile <YAML>] [--name <NAME>] [--bind <IP>] Start a node and return its handle\n\
+               mesh status | stop --network <HANDLE> Query or stop a node without deleting its configuration\n\
+               mesh admin --network <HANDLE> --public-key <KEY> --allow true|false Grant or revoke administrator access separately from peer access\n\
+               mesh admins --network <HANDLE> List current administrators\n\
+               mesh handshake --network <HANDLE> --public-key <KEY> Request a handshake and check status separately\n\
+               mesh peer --network <HANDLE> --public-key <KEY> [--endpoint <IP:PORT>] --allow <true|false> Grant or revoke peer access\n\
+               mesh access-status --network <HANDLE> Show local services and guest fingerprints\n\
+               mesh access-set --network <HANDLE> --service ssh|remote_desktop --enabled true|false [--target <IP:PORT>] [--protocol rdp|vnc] [--allow-peer <KEY>]... Configure remote access\n\
+               mesh guest-grant --network <HANDLE> --service ssh|remote_desktop --ttl-minutes <N> --output <FILE> Write a new private file (0600). Never overwrite.\n\
+               mesh guest-renew --network <HANDLE> --service ssh|remote_desktop --fingerprint <FP> --extend-minutes <N> Extend an active guest key\n\
+               mesh guest-revoke --network <HANDLE> --service ssh|remote_desktop [--fingerprint <FP>] Revoke a guest key or all guest keys for this service\n\
+               mesh access-query --network <HANDLE> --public-key <KEY> [--timeout-ms <MS>] Query remote services (1-5000 ms, default 3000). Allow 2 extra seconds for IPC.\n\
+               mesh forward-start --network <HANDLE> --public-key <KEY> --service ssh|remote_desktop --bind 127.0.0.1:<PORT> [--access-key-file <FILE>] Start a loopback TCP forward\n\
+               mesh forward-stop --network <HANDLE> --id <ID> | mesh forwards --network <HANDLE> Stop or list loopback forwards\n\
+               tailnet install/status/up/down/start/stop/uninstall --instance <ID> Deploy an official Tailscale node\n\
+               invite create/export/revoke             Manage join invitations\n\
+               mesh qr --input <FILE> --output <SVG>   Export a private join QR code\n\
                logs status | enable|disable|read --channel diagnostic|access\n\
                logs follow --channel diagnostic|access [--interval 500ms] [--duration 10s]\n\
-               diag export <FILE>       [本地 IPC]\n\
-               version           [离线] 查看 CLI 版本、锁定 Core 版本、构建指纹与平台能力矩阵\n\
-               help [version|config|tailnet|invite|qr] [离线] 显示帮助信息\n\
+               diag export <FILE>       Export local diagnostics\n\
+               version           Show CLI and Core versions, build and capabilities\n\
+               help [version|config|tailnet|invite|qr] Show help\n\
              \n\
-             全局选项:\n\
-               --config <FILE>           指定配置文件路径（适用于离线 config check/summary 及守护启动）\n\
-               --socket <PATH>           指定本地控制 Unix Domain Socket 路径（适用于在线 IPC 命令；显式无效时直接报错）\n\
-               --memory-budget <SIZE>    显式设置 Core 根内存预算（如 64M、256M；默认不设上限，启动与离线校验可选，status 时核对运行值）\n\
-               --timeout <DURATION>      本地 IPC 控制请求超时（默认 10s，支持 ms/s/m）\n\
-               --json                    以稳定机器可读 UTF-8 JSON 格式输出结果或错误\n\
-               -q, --quiet               仅输出必要结果或错误（与 --verbose 互斥）\n\
-               -v, --verbose             输出附加阶段与诊断摘要，绝不输出密钥（与 --quiet 互斥）\n\
-               -h, --help [version|config|tailnet|invite|qr] 显示全局或指定主题的帮助信息\n\
-               -V, --version             显示版本信息（顶层选项）\n\
+             Global options:\n\
+               --config <FILE>           Configuration path for validation and startup\n\
+               --socket <PATH>           Local control socket path\n\
+               --memory-budget <SIZE>    Core budget, e.g. 64M (unlimited by default). With status, verify the live value.\n\
+               --timeout <DURATION>      IPC timeout (default 10s, units ms/s/m)\n\
+               --json                    Write UTF-8 JSON results and errors\n\
+               -q, --quiet               Show essential output only. Conflicts with --verbose.\n\
+               -v, --verbose             Include diagnostics without secrets. Conflicts with --quiet.\n\
+               -h, --help [version|config|tailnet|invite|qr] Show general or topic help\n\
+               -V, --version             Show version\n\
              \n\
-             退出码契约:\n\
-               0  成功                   4  守护进程未运行或本地 IPC 不可达\n\
-               1  Core 业务/运行错误     5  权限不足或密钥文件权限过宽 (非 0600)\n\
-               2  命令行参数或用法错误   6  超时或操作被取消\n\
-               3  配置文件校验失败       7  当前阶段或平台不支持该能力 (Unsupported)\n\
-                                         8  操作可能已提交但确认丢失 (UnconfirmedOutcome)\n"
+             Exit codes:\n\
+               0  Success                    4  Daemon unreachable\n\
+               1  Core or runtime failure    5  Permission or secret policy violation\n\
+               2  Invalid command or usage   6  Timeout or cancellation\n\
+               3  Invalid configuration      7  Unsupported operation or protocol\n\
+                                         8  Outcome unconfirmed\n"
         }
         HelpTopic::Version => {
-            "用法: nodus version [--json] [-q|--quiet]\n\
+            "Usage: nodus version [--json] [-q|--quiet]\n\
              \n\
-             说明:\n\
-               [离线] 输出 Nodus-CLI 版本、锁定的 Nodus-Core 版本、ABI 版本、构建指纹与当前阶段能力矩阵。\n"
+             Details:\n\
+               Show CLI and bundled Core versions, ABI, build ID and capabilities offline.\n"
         }
         HelpTopic::Config => {
-            "用法:\n\
+            "Usage:\n\
                nodus config path [--service <UNIT>]\n\
                nodus [--config <FILE>] config init\n\
                nodus config check [FILE] [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
                nodus config current | reload | apply <FILE> [--expected-revision <N>]\n\
                nodus config summary [FILE] [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
              \n\
-             说明:\n\
-               path     安装版读取 systemd 生效的 ExecStart --config；当前实例实际路径用 config current 查看。\n\
-               check/summary  安装版省略文件时采用服务路径；其他环境须提供文件。\n\
-               check    [离线] 调用 Core 严格解析并校验配置；失败返回退出码 3 及精确字段、行列号与 Core 六位错误码。\n\
-               summary  [离线] 调用 Core 校验配置并输出只读无凭据摘要（路由模式、端口、节点数、规则数、DNS 状态）。\n"
+             Details:\n\
+               path     Show the effective systemd --config path. Use config current for the running instance.\n\
+               check/summary  Installed clients default to the service path. Otherwise specify a file.\n\
+               check    Validate offline. Configuration errors include codes and locations and exit with 3.\n\
+               summary  Validate and report settings without credentials.\n"
         }
     }
 }
@@ -1665,7 +1669,7 @@ fn parse_mesh_profile_change(args: &[String], global: &GlobalOptions) -> Result<
     while i < args.len() {
         let flag = &args[i];
         if !allowed.contains(&flag.as_str()) || values.contains_key(flag.as_str()) {
-            return Err(CliError::usage("配置命令包含未知或重复选项"));
+            return Err(CliError::usage("Unknown or duplicate configuration option"));
         }
         let value = next_flag_value(args, &mut i, flag)?;
         values.insert(flag.as_str(), value);
@@ -1681,7 +1685,7 @@ fn parse_mesh_profile_change(args: &[String], global: &GlobalOptions) -> Result<
     let mut required = |flag: &str| {
         values
             .remove(flag)
-            .ok_or_else(|| CliError::usage(format!("缺少 {flag}")))
+            .ok_or_else(|| CliError::usage(format!("Missing {flag}")))
     };
     let name = required("--name")?;
     Ok(match action {
@@ -1692,7 +1696,7 @@ fn parse_mesh_profile_change(args: &[String], global: &GlobalOptions) -> Result<
                 .remove("--port")
                 .map(|v| {
                     v.parse::<u16>()
-                        .map_err(|_| CliError::usage("--port 必须为有效端口"))
+                        .map_err(|_| CliError::usage("--port requires a valid port"))
                 })
                 .transpose()?
                 .unwrap_or(443);

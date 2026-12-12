@@ -96,6 +96,8 @@ sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock status --json
 
 ### 帮助与版本
 
+当前源码的命令帮助、错误及恢复提示均为英文。遇到 `Unrecognized command` 时运行 `nodus --help`。JSON 模式从 `error.recovery_hint` 读取帮助提示。
+
 ```bash
 nodus --help
 nodus version --json
@@ -192,6 +194,12 @@ sudo -u nodus nodus mesh tunnel-fetch --name local --hostname nas.example.com --
 ```
 
 Core统一完成官方API调用、凭据归属和候选配置准备；App也可调用同一Core接口。CLI只负责私有文件操作，不保存API Token到节点YAML。普通启动复用已保存的Tunnel Token。详见[命令契约](CLI.md#core-自动获取并保存-tunnel-token)。
+
+### 远程管理（当前源码，IPC v8）
+
+客户端和守护进程须同步升级。以服务账号查询 `nodus mesh admins --network HANDLE` 和 `nodus mesh access-status --network HANDLE`。将 HANDLE 替换为启动返回的运行句柄，并沿用当前服务的 Socket 参数。管理员授权独立于节点连接授权。
+
+签发访客密钥时必须提供 `--output FILE`。选择服务账号拥有的私有目录，文件权限为 0600，已有文件不会被覆盖。输出文件系统需要支持 `O_TMPFILE`，守护进程需能访问 `/proc/self/fd`。命令只显示公开信息。若签发后交付失败，请使用错误提示中的运行句柄、服务和指纹精确撤销该条授权，勿省略 `--fingerprint` 或直接重签。密钥过期或撤销后，文件仍须妥善处理。授权、续期、撤销和回环转发的参数和结果见 [CLI 命令契约](CLI.md#远程管理的权限与回执)。
 
 ## 生成入网二维码
 

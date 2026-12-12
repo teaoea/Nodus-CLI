@@ -5,41 +5,41 @@ umask 0077
 deny() { printf 'tailnet: %s\n' "$*" >&2; exit 77; }
 runtime_fail() { printf 'tailnet: %s\n' "$*" >&2; exit 1; }
 fail() { printf 'tailnet: %s\n' "$*" >&2; exit 64; }
-(($#)) || fail '需要 install/status/up/down/start/stop/uninstall'
+(($#)) || fail 'Expected install/status/up/down/start/stop/uninstall'
 action=$1; shift
 instance= kind= login= daemon= client= port=0 port_set=false auth_file=
 while (($#)); do
-    (($# >= 2)) || fail '选项缺少值'
+    (($# >= 2)) || fail 'Missing option value'
     case "$1" in
         --instance) instance=$2;; --kind) kind=$2;; --login-server) login=$2;;
         --tailscaled-bin) daemon=$2;; --tailscale-bin) client=$2;; --port) port=$2; port_set=true;;
-        --auth-key-file) auth_file=$2;; *) fail '未知选项';;
+        --auth-key-file) auth_file=$2;; *) fail 'Unknown option';;
     esac
     shift 2
 done
-[[ $instance =~ ^[a-z][a-z0-9-]{0,15}$ ]] || fail '实例名须为 1–16 位小写字母、数字或连字符，并以字母开头'
-((EUID == 0)) || { printf '需要 root\n' >&2; exit 77; }
-[[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要 Linux systemd'
+[[ $instance =~ ^[a-z][a-z0-9-]{0,15}$ ]] || fail 'Use 1 to 16 lowercase letters, digits or hyphens, starting with a letter'
+((EUID == 0)) || { printf 'Root privileges required\n' >&2; exit 77; }
+[[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail 'Linux with systemd is required'
 root=/usr/local/etc/nodus-tailnets
-[[ ! -L $root ]] || fail '部署根目录不能为符号链接'
-if [[ -e $root ]]; then [[ -d $root && $(stat -c '%u:%a' "$root") == 0:755 ]] || fail '部署根目录归属冲突'; fi
+[[ ! -L $root ]] || fail 'Deployment root cannot be a symlink'
+if [[ -e $root ]]; then [[ -d $root && $(stat -c '%u:%a' "$root") == 0:755 ]] || fail 'Unexpected deployment root ownership'; fi
 install -d -m 755 -o root -g root "$root"
-[[ ! -L $root/.lock ]] || fail '锁文件归属冲突'
-exec 9>"$root/.lock"; flock -n 9 || fail '另一个 tailnet 部署操作正在执行'
+[[ ! -L $root/.lock ]] || fail 'Unexpected lock file ownership'
+exec 9>"$root/.lock"; flock -n 9 || fail 'Another tailnet operation is in progress'
 dir=$root/$instance
 user=nodus-ts-$instance
 unit=nodus-tailnet-$instance.service
 unit_path=/etc/systemd/system/$unit
-[[ ! -L $dir && ! -L $unit_path ]] || fail '实例路径不能为符号链接'
+[[ ! -L $dir && ! -L $unit_path ]] || fail 'Instance path cannot be a symlink'
 check_owned() {
-    [[ -d $dir && $(stat -c '%u:%a' "$dir") == 0:755 && -f $dir/owner && ! -L $dir/owner ]] || deny '不是本工具管理的实例'
-    [[ $(cat "$dir/owner") == "nodus-tailnet-v1:$instance" ]] || deny '实例归属不符'
-    [[ -f $unit_path && $(stat -c '%u:%h' "$unit_path") == 0:1 ]] || deny '服务归属不符'
-    [[ $(systemctl show -p User --value "$unit") == "$user" ]] || deny '服务账号不符'
-    [[ $(systemctl show -p FragmentPath --value "$unit") == "$unit_path" ]] || deny '服务路径不符'
-    for file in tailscale tailscaled settings.json; do [[ -f $dir/$file && ! -L $dir/$file && $(stat -c '%u:%h' "$dir/$file") == 0:1 ]] || deny '受管文件归属不符'; done
+    [[ -d $dir && $(stat -c '%u:%a' "$dir") == 0:755 && -f $dir/owner && ! -L $dir/owner ]] || deny 'This instance is not managed by nodus'
+    [[ $(cat "$dir/owner") == "nodus-tailnet-v1:$instance" ]] || deny 'Unexpected instance ownership'
+    [[ -f $unit_path && $(stat -c '%u:%h' "$unit_path") == 0:1 ]] || deny 'Unexpected service ownership'
+    [[ $(systemctl show -p User --value "$unit") == "$user" ]] || deny 'Unexpected service account'
+    [[ $(systemctl show -p FragmentPath --value "$unit") == "$unit_path" ]] || deny 'Unexpected service path'
+    for file in tailscale tailscaled settings.json; do [[ -f $dir/$file && ! -L $dir/$file && $(stat -c '%u:%h' "$dir/$file") == 0:1 ]] || deny 'Unexpected managed file ownership'; done
     exec_start=$(systemctl show -p ExecStart --value "$unit")
-    [[ $exec_start == *"path=$dir/tailscaled ;"* ]] || deny '服务程序不符'
+    [[ $exec_start == *"path=$dir/tailscaled ;"* ]] || deny 'Unexpected service executable'
 }
 cli() { runuser -u "$user" -- "$dir/tailscale" --socket="$dir/run/tailscaled.sock" "$@"; }
 health() { timeout 2s runuser -u "$user" -- "$dir/tailscale" --socket="$dir/run/tailscaled.sock" status --json >/dev/null 2>&1; }
@@ -61,20 +61,20 @@ PY
 }
 case $action in
 install)
-    [[ $kind == tailscale || $kind == headscale ]] || fail '需要 --kind tailscale 或 headscale'
-    [[ $port =~ ^[0-9]+$ && ${#port} -le 5 ]] && ((10#$port <= 65535)) || fail 'UDP 端口须为 0–65535，0 为自动选择'
+    [[ $kind == tailscale || $kind == headscale ]] || fail 'Specify --kind tailscale or headscale'
+    [[ $port =~ ^[0-9]+$ && ${#port} -le 5 ]] && ((10#$port <= 65535)) || fail 'UDP port must be 0 to 65535. Use 0 for automatic selection.'
     python3 - "$login" "$kind" <<'PY'
 import sys,urllib.parse
 s=sys.argv[1]
 if s:
  u=urllib.parse.urlsplit(s)
- if sys.argv[2]!='headscale' or u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment: raise SystemExit('Headscale 需要不含凭据的 HTTPS 地址')
+ if sys.argv[2]!='headscale' or u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment: raise SystemExit('Headscale requires an HTTPS URL without credentials')
 PY
     [[ -n $daemon ]] || daemon=$(command -v tailscaled || :)
     [[ -n $client ]] || client=$(command -v tailscale || :)
-    [[ -x $daemon && -x $client && -f $daemon && -f $client ]] || fail '请安装官方 Tailscale 或显式提供两个同版本二进制'
+    [[ -x $daemon && -x $client && -f $daemon && -f $client ]] || fail 'Install official Tailscale or provide both binaries with matching versions'
     daemon_version=$("$daemon" --version); client_version=$("$client" version)
-    [[ ${daemon_version%%$'\n'*} == "${client_version%%$'\n'*}" ]] || fail '两个官方二进制版本不一致'
+    [[ ${daemon_version%%$'\n'*} == "${client_version%%$'\n'*}" ]] || fail 'Tailscale binary versions do not match'
     had=false; active=false; enabled=false
     if [[ -e $dir || -e $unit_path ]]; then
         if [[ -e $unit_path ]]; then
@@ -82,46 +82,46 @@ PY
             systemctl is-active --quiet "$unit" && active=true
             systemctl is-enabled --quiet "$unit" && enabled=true
         else
-            [[ -d $dir && $(stat -c '%u:%a' "$dir") == 0:755 && -f $dir/owner && ! -L $dir/owner && $(stat -c '%u:%a:%h' "$dir/owner") == 0:600:1 && $(cat "$dir/owner") == "nodus-tailnet-v1:$instance" && ! -e $dir/tailscale && ! -e $dir/tailscaled ]] || fail '保留的实例归属无法确认'
+            [[ -d $dir && $(stat -c '%u:%a' "$dir") == 0:755 && -f $dir/owner && ! -L $dir/owner && $(stat -c '%u:%a:%h' "$dir/owner") == 0:600:1 && $(cat "$dir/owner") == "nodus-tailnet-v1:$instance" && ! -e $dir/tailscale && ! -e $dir/tailscaled ]] || fail 'Cannot verify ownership of the retained instance'
             if [[ ! -e $dir/settings.json && ! -L $dir/settings.json ]]; then
                 # 首次发布前可能只留下 owner 和空私有目录；只恢复这个无身份数据的受管状态。
-                unexpected=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name owner ! -name state ! -name run -print -quit) || fail '无法核对未发布实例'
-                [[ -z $unexpected ]] || fail '未发布实例含未知文件，保留现场'
+                unexpected=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name owner ! -name state ! -name run -print -quit) || fail 'Cannot verify the incomplete installation'
+                [[ -z $unexpected ]] || fail 'Unexpected files in incomplete installation. Files preserved.'
                 for folder in state run; do
-                    [[ ! -L $dir/$folder ]] || fail '未发布实例的私有目录不能为链接'
+                    [[ ! -L $dir/$folder ]] || fail 'Private directories in incomplete installations cannot be symlinks'
                     if [[ -e $dir/$folder ]]; then
-                        [[ -d $dir/$folder ]] || fail '未发布实例目录冲突'
-                        contents=$(find "$dir/$folder" -mindepth 1 -print -quit) || fail '无法核对未发布实例数据'
-                        [[ -z $contents ]] || fail '未发布实例含身份或运行数据，保留现场'
+                        [[ -d $dir/$folder ]] || fail 'Conflicting directory in incomplete installation'
+                        contents=$(find "$dir/$folder" -mindepth 1 -print -quit) || fail 'Cannot verify incomplete installation data'
+                        [[ -z $contents ]] || fail 'Identity or runtime data found in incomplete installation. Files preserved.'
                     fi
                 done
                 if id "$user" >/dev/null 2>&1; then
                     account=$(getent passwd "$user")
-                    [[ $(cut -d: -f6 <<< "$account") == "$dir/state" && $(cut -d: -f7 <<< "$account") == /usr/sbin/nologin ]] || fail '未发布实例的账号归属不符'
+                    [[ $(cut -d: -f6 <<< "$account") == "$dir/state" && $(cut -d: -f7 <<< "$account") == /usr/sbin/nologin ]] || fail 'Unexpected account ownership in incomplete installation'
                 fi
             else
-                [[ -f $dir/settings.json && ! -L $dir/settings.json && $(stat -c '%u:%h' "$dir/settings.json") == 0:1 ]] || fail '保留配置归属不符'
+                [[ -f $dir/settings.json && ! -L $dir/settings.json && $(stat -c '%u:%h' "$dir/settings.json") == 0:1 ]] || fail 'Unexpected ownership of retained configuration'
             fi
         fi
         if [[ -f $dir/settings.json ]]; then
             if ! "$port_set"; then port=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("udp_port",0))' "$dir/settings.json"); fi
             old_kind=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["kind"])' "$dir/settings.json")
-            [[ $old_kind == "$kind" ]] || fail '不能把已有实例换成另一组网类型'
+            [[ $old_kind == "$kind" ]] || fail 'Cannot change the network type of an existing instance'
             old_login=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("login_server") or "")' "$dir/settings.json")
-            [[ -z $old_login || -z $login || $login == "$old_login" ]] || fail '已有实例不能静默切换控制服务器'
+            [[ -z $old_login || -z $login || $login == "$old_login" ]] || fail 'Cannot change the control server of an existing instance implicitly'
             [[ -n $login ]] || login=$old_login
         fi
     else
-        if id "$user" >/dev/null 2>&1; then fail '服务账号已存在但不属于该实例'; fi
+        if id "$user" >/dev/null 2>&1; then fail 'Existing service account belongs to another instance'; fi
         install -d -m 755 -o root -g root "$dir"
         printf 'nodus-tailnet-v1:%s\n' "$instance" > "$dir/owner"
     fi
     if ! id "$user" >/dev/null 2>&1; then useradd --system --user-group --home-dir "$dir/state" --no-create-home --shell /usr/sbin/nologin "$user"; fi
-    [[ $(id -u "$user") != 0 ]] || fail '服务账号不能为 root'
+    [[ $(id -u "$user") != 0 ]] || fail 'Service account cannot be root'
     for folder in state run; do
-        [[ ! -L $dir/$folder ]] || fail '私有目录不能为链接'
+        [[ ! -L $dir/$folder ]] || fail 'Private directory cannot be a symlink'
         if [[ -e $dir/$folder ]]; then
-            [[ -d $dir/$folder && $(stat -c '%u:%a' "$dir/$folder") == "$(id -u "$user"):700" ]] || fail '私有目录归属冲突'
+            [[ -d $dir/$folder && $(stat -c '%u:%a' "$dir/$folder") == "$(id -u "$user"):700" ]] || fail 'Unexpected private directory ownership'
         fi
         install -d -m 700 -o "$user" -g "$user" "$dir/$folder"
     done
@@ -149,7 +149,7 @@ PY
                         if systemctl is-active --quiet "$unit" && health; then restored=true; break; fi
                         sleep 1
                     done
-                    if ! "$restored"; then printf '回滚未确认，保留恢复目录：%s\n' "$stage" >&2; exit "$rc"; fi
+                    if ! "$restored"; then printf 'Rollback unconfirmed. Recovery directory retained: %s\n' "$stage" >&2; exit "$rc"; fi
                 fi
             else
                 systemctl disable "$unit" || :; rm -f -- "$unit_path" "$dir/tailscale" "$dir/tailscaled"
@@ -194,21 +194,21 @@ UNIT
         if systemctl is-active --quiet "$unit" && health && systemctl is-enabled --quiet "$unit"; then status; exit 0; fi
         sleep 1
     done
-    runtime_fail '服务未通过本地控制检查，开始恢复之前的部署状态'
+    runtime_fail 'Local control check failed. Restoring previous deployment.'
     ;;
 status) check_owned; status;;
 start|stop) check_owned; systemctl "$action" "$unit"; status;;
 down) check_owned; cli down >/dev/null; status;;
 up)
     check_owned
-    [[ -z $kind && -z $login && -z $daemon && -z $client ]] || fail 'up 不接受安装参数'
+    [[ -z $kind && -z $login && -z $daemon && -z $client ]] || fail 'up does not accept installation options'
     kind=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["kind"])' "$dir/settings.json")
     login=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("login_server") or "")' "$dir/settings.json")
-    [[ $kind != headscale || -n $login ]] || fail 'Headscale 尚未配置控制服务器；安装时显式提供 --login-server'
+    [[ $kind != headscale || -n $login ]] || fail 'Headscale requires a control server. Specify --login-server during installation.'
     args=(up --json --timeout=10s --hostname="$instance" --accept-dns=false --accept-routes=false)
     [[ -z $login ]] || args+=(--login-server="$login")
     if [[ -n $auth_file ]]; then
-        [[ -f $auth_file && ! -L $auth_file && $(stat -c '%u:%a:%h' "$auth_file") == 0:600:1 ]] || fail 'Auth Key 文件须由 root 所有且为 0600 普通文件'
+        [[ -f $auth_file && ! -L $auth_file && $(stat -c '%u:%a:%h' "$auth_file") == 0:600:1 ]] || fail 'Auth key must be a regular file owned by root with mode 0600'
         key_stage=$(mktemp "$dir/state/.auth.XXXXXXXX")
         install -m 600 -o "$user" -g "$user" "$auth_file" "$key_stage"
         trap 'rm -f -- "$key_stage"' EXIT
@@ -228,17 +228,17 @@ while text.strip():
  except ValueError: break
  records.append(record);text=text[n:]
 urls=[r.get('AuthURL') for r in records if isinstance(r,dict) and r.get('AuthURL')]
-if int(sys.argv[2]) and not urls: raise SystemExit('tailscale up 失败，私有原因文件：'+sys.argv[3])
+if int(sys.argv[2]) and not urls: raise SystemExit('tailscale up failed. Private details in '+sys.argv[3])
 print(json.dumps(dict(state='needs_login' if urls else 'submitted',auth_url=urls[-1] if urls else None)))
 PY
     rm -- "$reply"; if ((rc==0)); then rm -- "$errors"; fi
     ;;
 uninstall)
     check_owned
-    systemctl stop "$unit"; [[ $(systemctl show -p ActiveState --value "$unit") == inactive ]] || runtime_fail '停止结果未确认'
+    systemctl stop "$unit"; [[ $(systemctl show -p ActiveState --value "$unit") == inactive ]] || runtime_fail 'Shutdown unconfirmed'
     systemctl disable "$unit" >/dev/null; rm -- "$unit_path" "$dir/tailscale" "$dir/tailscaled"
     systemctl daemon-reload
     printf '{"instance":"%s","uninstalled":true,"identity_preserved":true}\n' "$instance"
     ;;
-*) fail '未知 tailnet 操作';;
+*) fail 'Unrecognized command';;
 esac

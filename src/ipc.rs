@@ -25,7 +25,7 @@ use std::{
 };
 
 // 当前配置文件节点与独立日志控制契约；旧客户端／守护进程在发送操作前拒绝，不设兼容分支。
-pub(crate) const VERSION: u32 = 7;
+pub(crate) const VERSION: u32 = 8;
 // 请求只有控制字段与一个文件路径。响应覆盖 Core 的常规 256 KiB 回执及协议元数据。
 const REQUEST_BYTES: usize = 8 * 1024;
 const REPLY_BYTES: usize = 512 * 1024;
@@ -71,9 +71,14 @@ pub(crate) fn identity() -> String {
 
 pub(crate) fn transport_error(phase: &'static str, error: io::Error) -> CliError {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => CliError::permission_denied(phase, "本地控制权限不足"),
+        io::ErrorKind::PermissionDenied => {
+            CliError::permission_denied(phase, "Local control access denied")
+        }
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => CliError::ipc_timeout(phase),
-        _ => CliError::daemon_unreachable(phase, format!("本地控制传输失败（{:?}）", error.kind())),
+        _ => CliError::daemon_unreachable(
+            phase,
+            format!("Local control transport failed ({:?})", error.kind()),
+        ),
     }
 }
 
@@ -178,10 +183,13 @@ pub(crate) fn verify_peer(
     };
     let uid = stream
         .peer_cred()
-        .map_err(|_| CliError::permission_denied(phase, "无法核验 Socket 对端身份"))?
+        .map_err(|_| CliError::permission_denied(phase, "Cannot verify socket peer credentials"))?
         .uid();
     if uid != geteuid().as_raw() {
-        return Err(CliError::permission_denied(phase, "Socket 对端 UID 不匹配"));
+        return Err(CliError::permission_denied(
+            phase,
+            "Socket peer UID mismatch",
+        ));
     }
     stream.into_std().map_err(|e| transport_error(phase, e))
 }
@@ -218,10 +226,13 @@ pub(crate) fn reply(stream: &mut UnixStream, response: &Reply) -> io::Result<()>
 }
 
 pub(crate) fn call(path: &Path, action: &Action, timeout: Duration) -> Result<Outcome, CliError> {
+    if let Action::MeshAccessQuery { timeout_ms, .. } = action {
+        crate::control::validate_query(*timeout_ms, Some(timeout))?;
+    }
     // 连接也受同一总截止时间约束，避免监听积压使控制进程无限等待。
     let deadline = Instant::now()
         .checked_add(timeout)
-        .ok_or_else(|| CliError::usage("IPC 超时溢出"))?;
+        .ok_or_else(|| CliError::usage("IPC timeout exceeds the clock range"))?;
     check_parent(path)?;
     socket_identity(path)?;
     let runtime = credential_runtime()?;
@@ -240,7 +251,7 @@ pub(crate) fn call(path: &Path, action: &Action, timeout: Duration) -> Result<Ou
     if hello.version != VERSION {
         return Err(CliError::protocol_incompatible(
             "ipc-handshake",
-            "守护进程控制协议版本不兼容",
+            "Incompatible daemon control protocol",
         ));
     }
     let request = Request {
@@ -270,11 +281,11 @@ pub(crate) fn call(path: &Path, action: &Action, timeout: Duration) -> Result<Ou
 fn check_parent(path: &Path) -> Result<&Path, CliError> {
     let parent = path
         .parent()
-        .ok_or_else(|| CliError::usage("控制 Socket 缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Control socket has no parent directory"))?;
     if !parent.exists() {
         return Err(CliError::daemon_unreachable(
             "ipc-path",
-            "控制 Socket 目录不存在",
+            "Control socket directory does not exist",
         ));
     }
     verify_private_directory(parent)?;
@@ -290,7 +301,7 @@ fn socket_identity(path: &Path) -> Result<(u64, u64), CliError> {
     {
         return Err(CliError::permission_denied(
             "ipc-path",
-            "控制端点必须为当前 UID 的 0600 Unix Socket",
+            "Expected a mode 0600 Unix socket owned by the current user",
         ));
     }
     Ok((info.dev(), info.ino()))
@@ -313,7 +324,7 @@ impl Endpoint {
         {
             let base = parent
                 .parent()
-                .ok_or_else(|| CliError::usage("无效的默认 Socket 目录"))?;
+                .ok_or_else(|| CliError::usage("Invalid default socket directory"))?;
             verify_private_directory(base)?;
             match fs::DirBuilder::new().mode(0o700).create(parent) {
                 Ok(()) => {}
@@ -325,7 +336,7 @@ impl Endpoint {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| CliError::usage("无效的控制 Socket 文件名"))?;
+            .ok_or_else(|| CliError::usage("Invalid control socket filename"))?;
         let lock_path = parent.join(format!(".{name}.lock"));
         let lock = OpenOptions::new()
             .write(true)
@@ -346,18 +357,25 @@ impl Endpoint {
         {
             return Err(CliError::permission_denied(
                 "ipc-lock",
-                "无效的控制端点锁文件",
+                "Invalid control endpoint lock file",
             ));
         }
-        let lock = Flock::lock(lock, FlockArg::LockExclusiveNonblock)
-            .map_err(|_| CliError::permission_denied("ipc-lock", "控制端点已由另一个实例持有"))?;
+        let lock = Flock::lock(lock, FlockArg::LockExclusiveNonblock).map_err(|_| {
+            CliError::permission_denied("ipc-lock", "Another instance owns the control endpoint")
+        })?;
         if let Ok(existing) = socket_identity(&path) {
             let mut recorded = [0; 16];
             lock.read_exact_at(&mut recorded, 0).map_err(|_| {
-                CliError::permission_denied("ipc-path", "控制端点缺少可信的前次实例记录")
+                CliError::permission_denied(
+                    "ipc-path",
+                    "No trusted record of the previous control endpoint owner",
+                )
             })?;
             if recorded != encode_socket_identity(existing) {
-                return Err(CliError::permission_denied("ipc-path", "控制端点已被替换"));
+                return Err(CliError::permission_denied(
+                    "ipc-path",
+                    "Control endpoint was replaced",
+                ));
             }
             let runtime = credential_runtime()?;
             let probe = runtime.block_on(async {
@@ -372,7 +390,7 @@ impl Endpoint {
             {
                 return Err(CliError::permission_denied(
                     "ipc-path",
-                    "控制端点仍在使用或无法确认已停止",
+                    "Control endpoint still in use or shutdown unconfirmed",
                 ));
             }
             fs::remove_file(&path).map_err(|e| transport_error("ipc-cleanup", e))?;
@@ -380,7 +398,7 @@ impl Endpoint {
         {
             return Err(CliError::permission_denied(
                 "ipc-path",
-                "控制端点已存在，无法确认归属",
+                "Cannot verify ownership of the existing control endpoint",
             ));
         }
 
@@ -410,7 +428,7 @@ impl Endpoint {
             if socket_identity(&self.path)? != self.object {
                 return Err(CliError::permission_denied(
                     "ipc-cleanup",
-                    "控制 Socket 已被替换",
+                    "Control socket was replaced",
                 ));
             }
             fs::remove_file(&self.path).map_err(|e| transport_error("ipc-cleanup", e))?;

@@ -33,6 +33,8 @@ pub const FORBIDDEN_SECRET_CLI_FLAGS: &[&str] = &[
     "--admin-token",
     "--ca-key",
     "--password",
+    "--access-key",
+    "--guest-key",
 ];
 
 /// 受控敏感环境变量白名单：仅允许按名称读取已登记的宿主凭据变量。
@@ -151,7 +153,7 @@ pub fn reject_if_forbidden_secret_flag(arg: &str) -> Result<(), CliError> {
         return Err(CliError::secret_policy(
             "cli-secret-guard",
             format!(
-                "安全策略拒绝在命令行参数中直接传递敏感凭据 `{flag_name}`；请改用 0600 权限文件（如 `--key-file` / `--auth-key-file` / `--token-file`）或受控环境变量"
+                "Do not pass secrets with {flag_name}. Use a mode 0600 file or a supported credential environment variable."
             ),
         ));
     }
@@ -162,20 +164,25 @@ pub fn reject_if_forbidden_secret_flag(arg: &str) -> Result<(), CliError> {
 /// Core 要求宿主交付不带 `.` 或 `..` 的绝对路径。
 pub fn resolve_authorized_path(raw: &Path) -> Result<PathBuf, CliError> {
     if raw.as_os_str().is_empty() {
-        return Err(CliError::usage("文件路径不能为空"));
+        return Err(CliError::usage("File path cannot be empty"));
     }
     let raw_str = raw
         .to_str()
-        .ok_or_else(|| CliError::usage("文件路径必须是有效的 UTF-8 编码"))?;
+        .ok_or_else(|| CliError::usage("File path must be UTF-8"))?;
     if raw_str.len() > 4096 || raw_str.chars().any(char::is_control) {
-        return Err(CliError::usage("文件路径长度超限或包含非法控制字符"));
+        return Err(CliError::usage(
+            "File path is too long or contains control characters",
+        ));
     }
 
     let absolute = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
         let cwd = std::env::current_dir().map_err(|e| {
-            CliError::permission_denied("path-resolve", format!("无法获取当前工作目录: {e}"))
+            CliError::permission_denied(
+                "path-resolve",
+                format!("Cannot determine the current directory: {e}"),
+            )
         })?;
         cwd.join(raw)
     };
@@ -189,7 +196,7 @@ pub fn resolve_authorized_path(raw: &Path) -> Result<PathBuf, CliError> {
             Component::CurDir => {}
             Component::ParentDir => {
                 return Err(CliError::usage(format!(
-                    "安全边界拒绝包含父目录引用 `..` 的路径: `{raw_str}`"
+                    "Parent directory references are forbidden in '{raw_str}'"
                 )));
             }
             Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
@@ -197,7 +204,7 @@ pub fn resolve_authorized_path(raw: &Path) -> Result<PathBuf, CliError> {
     }
 
     if !normalized.is_absolute() {
-        return Err(CliError::usage("未能解析为绝对路径"));
+        return Err(CliError::usage("Cannot resolve an absolute path"));
     }
     Ok(normalized)
 }
@@ -216,12 +223,16 @@ pub fn verify_private_directory(path: &Path) -> Result<PathBuf, CliError> {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             CliError::permission_denied(
                 "dir-verify",
-                format!("无权访问目录 `{}`", resolved.display()),
+                format!("Access denied to directory '{}'", resolved.display()),
             )
         } else {
             CliError::secret_policy(
                 "dir-verify",
-                format!("无法读取私有目录 `{}` 元数据: {}", resolved.display(), e),
+                format!(
+                    "Cannot inspect private directory '{}': {}",
+                    resolved.display(),
+                    e
+                ),
             )
         }
     })?;
@@ -229,13 +240,16 @@ pub fn verify_private_directory(path: &Path) -> Result<PathBuf, CliError> {
     if meta.file_type().is_symlink() {
         return Err(CliError::secret_policy(
             "dir-verify",
-            format!("私有目录 `{}` 不允许为符号链接", resolved.display()),
+            format!(
+                "Private directory '{}' cannot be a symlink",
+                resolved.display()
+            ),
         ));
     }
     if !meta.is_dir() {
         return Err(CliError::secret_policy(
             "dir-verify",
-            format!("路径 `{}` 不是目录", resolved.display()),
+            format!("Path '{}' is not a directory", resolved.display()),
         ));
     }
 
@@ -246,7 +260,7 @@ pub fn verify_private_directory(path: &Path) -> Result<PathBuf, CliError> {
             return Err(CliError::secret_policy(
                 "dir-verify",
                 format!(
-                    "私有目录 `{}` 所有者 UID ({}) 与当前有效 UID ({}) 不符",
+                    "Private directory '{}' owner UID ({}) differs from the effective UID ({})",
                     resolved.display(),
                     meta.uid(),
                     euid
@@ -258,7 +272,7 @@ pub fn verify_private_directory(path: &Path) -> Result<PathBuf, CliError> {
             return Err(CliError::secret_policy(
                 "dir-verify",
                 format!(
-                    "私有目录 `{}` 权限过宽 (0{:o})，必须拒绝组和其他用户访问（要求 0700）",
+                    "Private directory '{}' has excessive permissions (0{:o}). Use mode 0700.",
                     resolved.display(),
                     mode
                 ),
@@ -283,14 +297,18 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
         let parent_meta = std::fs::symlink_metadata(parent).map_err(|e| {
             CliError::secret_policy(
                 "secret-file-open",
-                format!("无法核验密钥文件父目录 `{}`: {}", parent.display(), e),
+                format!(
+                    "Cannot verify secret file directory '{}': {}",
+                    parent.display(),
+                    e
+                ),
             )
         })?;
         if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
             return Err(CliError::secret_policy(
                 "secret-file-open",
                 format!(
-                    "密钥文件父目录 `{}` 不能为符号链接或非目录",
+                    "Secret file parent '{}' must be a directory and cannot be a symlink",
                     parent.display()
                 ),
             ));
@@ -302,7 +320,7 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
                 return Err(CliError::secret_policy(
                     "secret-file-open",
                     format!(
-                        "密钥文件父目录 `{}` 所有者 UID ({}) 不受信任",
+                        "Untrusted owner of secret file directory '{}' (UID {})",
                         parent.display(),
                         parent_meta.uid()
                     ),
@@ -312,7 +330,7 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
                 return Err(CliError::secret_policy(
                     "secret-file-open",
                     format!(
-                        "密钥文件父目录 `{}` 权限过宽 (0{:o})，不允许组或其他用户可写",
+                        "Secret file directory '{}' is writable by other users (0{:o})",
                         parent.display(),
                         parent_meta.mode() & 0o777
                     ),
@@ -324,19 +342,19 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
     let before = std::fs::symlink_metadata(&resolved).map_err(|e| {
         CliError::secret_policy(
             "secret-file-open",
-            format!("无法读取密钥文件 `{}` 元数据: {}", resolved.display(), e),
+            format!("Cannot inspect secret file '{}': {}", resolved.display(), e),
         )
     })?;
     if before.file_type().is_symlink() {
         return Err(CliError::secret_policy(
             "secret-file-open",
-            format!("密钥文件 `{}` 不允许为符号链接", resolved.display()),
+            format!("Secret file '{}' cannot be a symlink", resolved.display()),
         ));
     }
     if !before.is_file() {
         return Err(CliError::secret_policy(
             "secret-file-open",
-            format!("密钥路径 `{}` 不是普通文件", resolved.display()),
+            format!("Secret path '{}' is not a regular file", resolved.display()),
         ));
     }
 
@@ -352,20 +370,23 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
     let file = options.open(&resolved).map_err(|e| {
         CliError::secret_policy(
             "secret-file-open",
-            format!("拒绝打开密钥文件 `{}`: {}", resolved.display(), e),
+            format!("Cannot open secret file '{}': {}", resolved.display(), e),
         )
     })?;
     let opened = file.metadata().map_err(|e| {
         CliError::secret_policy(
             "secret-file-open",
-            format!("无法读取已打开密钥文件元数据: {e}"),
+            format!("Cannot inspect the open secret file: {e}"),
         )
     })?;
 
     if !opened.is_file() {
         return Err(CliError::secret_policy(
             "secret-file-open",
-            format!("已打开的密钥对象 `{}` 不是普通文件", resolved.display()),
+            format!(
+                "Open secret file '{}' is not a regular file",
+                resolved.display()
+            ),
         ));
     }
 
@@ -374,7 +395,10 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
         if before.dev() != opened.dev() || before.ino() != opened.ino() {
             return Err(CliError::secret_policy(
                 "secret-file-open",
-                format!("检测到密钥文件 `{}` 在打开期间被替换", resolved.display()),
+                format!(
+                    "Secret file '{}' was replaced during open",
+                    resolved.display()
+                ),
             ));
         }
         let euid = current_euid();
@@ -382,7 +406,7 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
             return Err(CliError::secret_policy(
                 "secret-file-open",
                 format!(
-                    "密钥文件 `{}` 所有者 UID ({}) 与当前有效 UID ({}) 不符",
+                    "Secret file '{}' owner UID ({}) differs from the effective UID ({})",
                     resolved.display(),
                     opened.uid(),
                     euid
@@ -394,7 +418,7 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
             return Err(CliError::secret_policy(
                 "secret-file-open",
                 format!(
-                    "密钥文件 `{}` 权限不合规 (0{:o})，必须为 0600（或 0400，严禁组／其他用户可读或可执行）",
+                    "Invalid secret file mode for '{}' (0{:o}). Use 0600 or 0400.",
                     resolved.display(),
                     mode
                 ),
@@ -404,7 +428,7 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
             return Err(CliError::secret_policy(
                 "secret-file-open",
                 format!(
-                    "密钥文件 `{}` 存在多个硬链接 (nlink={})，拒绝读取",
+                    "Secret file '{}' has multiple hard links (nlink={})",
                     resolved.display(),
                     opened.nlink()
                 ),
@@ -415,14 +439,14 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
     if opened.len() == 0 {
         return Err(CliError::secret_policy(
             "secret-file-open",
-            format!("密钥文件 `{}` 内容为空", resolved.display()),
+            format!("Secret file '{}' is empty", resolved.display()),
         ));
     }
     if opened.len() > MAX_SECRET_FILE_BYTES as u64 {
         return Err(CliError::secret_policy(
             "secret-file-open",
             format!(
-                "密钥文件 `{}` 大小 ({} B) 超过安全上限 ({} B)",
+                "Secret file '{}' ({} B) exceeds the size limit ({} B)",
                 resolved.display(),
                 opened.len(),
                 MAX_SECRET_FILE_BYTES
@@ -437,26 +461,33 @@ pub fn open_verified_secret_file(path: &Path) -> Result<(File, std::fs::Metadata
 pub fn read_secret_file_bytes(path: &Path) -> Result<ManagedSecretBytes, CliError> {
     let (mut file, opened) = open_verified_secret_file(path)?;
     let expected_len = usize::try_from(opened.len()).map_err(|_| {
-        CliError::secret_policy("secret-file-read", "密钥文件长度超出平台可表示范围")
+        CliError::secret_policy(
+            "secret-file-read",
+            "Secret file length exceeds the platform limit",
+        )
     })?;
 
     let mut buf = Zeroizing::new(Vec::new());
-    buf.try_reserve_exact(expected_len + 1)
-        .map_err(|_| CliError::secret_policy("secret-file-read", "密钥读取缓冲内存分配失败"))?;
+    buf.try_reserve_exact(expected_len + 1).map_err(|_| {
+        CliError::secret_policy("secret-file-read", "Cannot allocate secret read buffer")
+    })?;
     file.by_ref()
         .take((MAX_SECRET_FILE_BYTES + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|e| {
-            CliError::secret_policy("secret-file-read", format!("读取密钥文件失败: {e}"))
+            CliError::secret_policy("secret-file-read", format!("Cannot read secret file: {e}"))
         })?;
 
     let after = file.metadata().map_err(|e| {
-        CliError::secret_policy("secret-file-read", format!("复核密钥文件状态失败: {e}"))
+        CliError::secret_policy(
+            "secret-file-read",
+            format!("Cannot recheck secret file: {e}"),
+        )
     })?;
     if buf.len() != expected_len || after.len() != opened.len() {
         return Err(CliError::secret_policy(
             "secret-file-read",
-            "密钥文件在读取期间发生并发变更",
+            "Secret file changed during the read",
         ));
     }
 
@@ -467,19 +498,19 @@ pub fn read_secret_file_bytes(path: &Path) -> Result<ManagedSecretBytes, CliErro
 pub fn read_secret_file_string(path: &Path) -> Result<ManagedSecretString, CliError> {
     let raw = read_secret_file_bytes(path)?;
     let text = std::str::from_utf8(raw.expose_bytes()).map_err(|_| {
-        CliError::secret_policy("secret-file-read", "密钥文件内容不是有效的 UTF-8 文本")
+        CliError::secret_policy("secret-file-read", "Secret file content must be UTF-8")
     })?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(CliError::secret_policy(
             "secret-file-read",
-            "密钥文件去除空白后内容为空",
+            "Secret file contains only whitespace",
         ));
     }
     let mut owned = Zeroizing::new(String::new());
-    owned
-        .try_reserve_exact(trimmed.len())
-        .map_err(|_| CliError::secret_policy("secret-file-read", "密钥字符串内存分配失败"))?;
+    owned.try_reserve_exact(trimmed.len()).map_err(|_| {
+        CliError::secret_policy("secret-file-read", "Cannot allocate secret string")
+    })?;
     owned.push_str(trimmed);
     Ok(ManagedSecretString::new(std::mem::take(&mut *owned)))
 }
@@ -491,26 +522,26 @@ pub fn read_secret_from_env(var: ControlledSecretEnv) -> Result<ManagedSecretStr
     let raw = Zeroizing::new(std::env::var(name).map_err(|_| {
         CliError::secret_policy(
             "secret-env-read",
-            format!("未设置受控凭据环境变量 `{name}` 或变量不是有效 UTF-8"),
+            format!("Credential environment variable '{name}' is unset or not UTF-8"),
         )
     })?);
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(CliError::secret_policy(
             "secret-env-read",
-            format!("受控凭据环境变量 `{name}` 不能为空"),
+            format!("Credential environment variable '{name}' cannot be empty"),
         ));
     }
     if trimmed.len() > MAX_SECRET_FILE_BYTES {
         return Err(CliError::secret_policy(
             "secret-env-read",
-            format!("受控凭据环境变量 `{name}` 长度超过安全上限"),
+            format!("Credential environment variable '{name}' exceeds the size limit"),
         ));
     }
     let mut clean = Zeroizing::new(String::new());
-    clean
-        .try_reserve_exact(trimmed.len())
-        .map_err(|_| CliError::secret_policy("secret-env-read", "凭据缓冲分配失败"))?;
+    clean.try_reserve_exact(trimmed.len()).map_err(|_| {
+        CliError::secret_policy("secret-env-read", "Cannot allocate credential buffer")
+    })?;
     clean.push_str(trimmed);
     Ok(ManagedSecretString::new(std::mem::take(&mut *clean)))
 }

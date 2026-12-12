@@ -27,7 +27,7 @@ pub struct CoreErrorInfo {
     pub issues_truncated: bool,
 }
 fn failure(phase: &'static str) -> CliError {
-    CliError::deployment_failed(phase, "Core 资源读取或进程启动失败")
+    CliError::deployment_failed(phase, "Failed to read Core resources or start Core")
 }
 // 父进程管道固定非阻塞；一个请求的读写共享同一截止时间，失联不能永久阻塞守护进程。
 fn ready(fd: &impl AsFd, write: bool, deadline: Instant) -> Result<(), CliError> {
@@ -57,8 +57,8 @@ fn ready(fd: &impl AsFd, write: bool, deadline: Instant) -> Result<(), CliError>
 fn channel_failure(phase: &'static str) -> CliError {
     CliError::unconfirmed(
         phase,
-        "Core 控制通道中断或超时，操作结果未确认",
-        "查询原实例状态后再决定是否重试",
+        "Core channel interrupted or timed out. Operation outcome unconfirmed.",
+        "Check the original instance before retrying.",
     )
 }
 fn read_exact(
@@ -133,7 +133,7 @@ fn wait_child(child: &mut Child, timeout: Duration) -> Result<ExitStatus, CliErr
     loop {
         if let Some(status) = child.try_wait().map_err(|error| {
             let mut failure = channel_failure("core-close");
-            failure.message = format!("无法查询 Core 子进程退出状态（{:?}）", error.kind());
+            failure.message = format!("Cannot check Core process status ({:?})", error.kind());
             failure
         })? {
             return Ok(status);
@@ -164,12 +164,15 @@ fn binary() -> Result<PathBuf, CliError> {
             .join(format!("nodus-core-linux-{arch}-gnu"))
     };
     if !path.is_absolute() {
-        return Err(CliError::usage("Core 路径必须为绝对路径"));
+        return Err(CliError::usage("Core path must be absolute"));
     }
     let parent = path.parent().ok_or_else(|| failure("core-path"))?;
     for (target, is_directory) in [(path.as_path(), false), (parent, true)] {
         let metadata = fs::symlink_metadata(target).map_err(|_| {
-            CliError::deployment_failed("core-binary", "缺少随包 Core 二进制或版本目录")
+            CliError::deployment_failed(
+                "core-binary",
+                "Missing bundled Core binary or version directory",
+            )
         })?;
         if metadata.file_type().is_symlink()
             || (if is_directory {
@@ -182,7 +185,7 @@ fn binary() -> Result<PathBuf, CliError> {
         {
             return Err(CliError::permission_denied(
                 "core-binary",
-                "Core 资源归属或写入权限不符合要求",
+                "Invalid ownership or write permissions on Core resources",
             ));
         }
     }
@@ -196,7 +199,7 @@ fn binary() -> Result<PathBuf, CliError> {
     {
         return Err(CliError::permission_denied(
             "core-manifest",
-            "Core 清单归属不安全",
+            "Unsafe Core manifest ownership",
         ));
     }
     let data: Value =
@@ -223,7 +226,7 @@ fn binary() -> Result<PathBuf, CliError> {
     {
         return Err(CliError::deployment_failed(
             "core-hash",
-            "Core 二进制与随包 SHA-256 清单不匹配",
+            "Core binary does not match the bundled SHA-256 manifest",
         ));
     }
     Ok(path)
@@ -303,7 +306,7 @@ impl CoreProcess {
         {
             return Err(CliError::protocol_incompatible(
                 "core-handshake",
-                "Core 协议、架构或能力不匹配",
+                "Incompatible Core protocol, architecture or capabilities",
             ));
         }
         owner.version = hello["version"].clone();
@@ -324,7 +327,7 @@ impl CoreProcess {
                 wipe(&mut request);
                 return Err(CliError::deployment_failed(
                     "core-request",
-                    "Core 会话已经关闭",
+                    "Core session already closed",
                 ));
             }
             SessionState::Running => {}
@@ -333,7 +336,7 @@ impl CoreProcess {
         wipe(&mut request);
         let bytes = Zeroizing::new(encoded.map_err(|_| failure("core-encode"))?);
         if bytes.len() > LIMIT {
-            return Err(CliError::usage("Core 请求超过协议容量"));
+            return Err(CliError::usage("Core request exceeds protocol limits"));
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         let exchange = (|| {
@@ -356,32 +359,35 @@ impl CoreProcess {
     fn reap(&mut self, force: bool) -> String {
         self.input.take();
         if let Some(status) = self.reaped {
-            return format!("子进程回收已确认（{status}）");
+            return format!("Child process exit confirmed ({status})");
         }
         let mut details = Vec::new();
         match self.child.try_wait() {
             Ok(Some(status)) => {
                 self.reaped = Some(status);
-                return format!("子进程回收已确认（{status}）");
+                return format!("Child process exit confirmed ({status})");
             }
             Ok(None) => {}
-            Err(error) => details.push(format!("查询退出状态失败（{:?}）", error.kind())),
+            Err(error) => details.push(format!("Failed to check exit status ({:?})", error.kind())),
         }
         if !force && let Ok(status) = wait_child(&mut self.child, Duration::from_secs(1)) {
             self.reaped = Some(status);
-            return format!("子进程回收已确认（{status}）");
+            return format!("Child process exit confirmed ({status})");
         }
         match self.child.kill() {
-            Ok(()) => details.push("已发送强制终止请求".to_owned()),
-            Err(error) => details.push(format!("强制终止请求失败（{:?}）", error.kind())),
+            Ok(()) => details.push("Sent termination signal".to_owned()),
+            Err(error) => details.push(format!(
+                "Failed to terminate child process ({:?})",
+                error.kind()
+            )),
         }
         match wait_child(&mut self.child, Duration::from_secs(1)) {
             Ok(status) => {
                 self.reaped = Some(status);
-                details.push(format!("子进程回收已确认（{status}）"));
+                details.push(format!("Child process exit confirmed ({status})"));
             }
             Err(error) => details.push(format!(
-                "子进程回收未确认 [{}] {}",
+                "Child process exit unconfirmed [{}] {}",
                 error.phase, error.message
             )),
         }
@@ -394,16 +400,19 @@ impl CoreProcess {
         let hint = error
             .recovery_hint
             .as_deref()
-            .unwrap_or("查询原实例状态后再决定是否重试");
+            .unwrap_or("Check the original instance before retrying.");
         error.recovery_hint = Some(format!(
-            "{hint}；Core 通道已停用（原故障阶段 {}），未确认正常关闭；{reaping}",
+            "{hint} Core channel disabled after failure in {}. Clean shutdown unconfirmed. {reaping}",
             error.phase
         ));
         self.state = SessionState::Faulted(error.clone());
         error
     }
-    pub fn request(&mut self, request: &Value) -> Result<Value, CliError> {
-        self.call(json!({"op":"request","request":request}))
+    pub fn request(&mut self, request: Value) -> Result<Value, CliError> {
+        // 移交所有权，避免在调用方留下访问密钥的 JSON 副本。
+        let mut envelope = json!({"op":"request"});
+        envelope["request"] = request;
+        self.call(envelope)
     }
     pub fn start_nodus_from_deployment(
         &mut self,
@@ -412,20 +421,24 @@ impl CoreProcess {
         bind: std::net::IpAddr,
         expected: Option<&str>,
     ) -> Result<Value, CliError> {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
         // 用同一次读取的 YAML 解析本机名称和启动，避免同步更新使两步选择不同身份。
         let mut prepared = self.call(
             json!({"op":"prepare_profile","request":{"profile_yaml":text,"local_name":local_name}}),
         )?;
         let selected = prepared["local_public_key"].as_str().map(str::to_owned);
         wipe(&mut prepared);
-        let local_public_key = selected
-            .ok_or_else(|| CliError::protocol_incompatible("mesh-start", "Core 未返回本机公钥"))?;
+        let local_public_key = selected.ok_or_else(|| {
+            CliError::protocol_incompatible(
+                "mesh-start",
+                "Core did not return the local public key",
+            )
+        })?;
         if expected.is_some_and(|key| key != local_public_key) {
             return Err(CliError::deployment_failed(
                 "mesh-identity",
-                "自启节点公钥与预期不符",
+                "Autostart node public key mismatch",
             ));
         }
         self.call(
@@ -475,7 +488,7 @@ pub fn once(mut request: Value) -> Result<Value, CliError> {
         Err(e) => Err(e),
     }
 }
-fn wipe(value: &mut Value) {
+pub(crate) fn wipe(value: &mut Value) {
     match value {
         Value::String(s) => s.zeroize(),
         Value::Array(a) => a.iter_mut().for_each(wipe),

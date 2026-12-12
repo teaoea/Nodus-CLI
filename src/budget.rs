@@ -50,7 +50,7 @@ impl MemoryBudget {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(CliError::invalid_budget(
-                "内存预算 `--memory-budget` 不能为空（示例：64M、256M）",
+                "--memory-budget requires a size such as 64M or 256M",
             ));
         }
         let split_idx = trimmed
@@ -59,15 +59,17 @@ impl MemoryBudget {
         let (num_part, unit_part) = trimmed.split_at(split_idx);
         if num_part.is_empty() {
             return Err(CliError::invalid_budget(format!(
-                "内存预算 `{trimmed}` 缺少有效正整数数值"
+                "Expected a positive integer in memory budget '{trimmed}'"
             )));
         }
         let base: u64 = num_part.parse().map_err(|_| {
-            CliError::invalid_budget(format!("内存预算数值 `{num_part}` 超出整数可表示范围"))
+            CliError::invalid_budget(format!(
+                "Memory budget '{num_part}' exceeds the integer range"
+            ))
         })?;
         if base == 0 {
             return Err(CliError::invalid_budget(
-                "内存预算 `--memory-budget` 必须大于 0（禁止使用 0 代表无限额度）",
+                "--memory-budget must be positive. Omit it for an unlimited budget.",
             ));
         }
 
@@ -78,29 +80,29 @@ impl MemoryBudget {
             "G" | "g" | "GB" | "gb" | "GiB" | "gib" => 1024 * 1024 * 1024,
             other => {
                 return Err(CliError::invalid_budget(format!(
-                    "不支持的内存预算单位 `{other}`（支持 B、K/KiB、M/MiB、G/GiB）"
+                    "Unsupported unit '{other}'. Use B, K/KiB, M/MiB or G/GiB."
                 )));
             }
         };
 
         let total_bytes = base.checked_mul(multiplier).ok_or_else(|| {
-            CliError::invalid_budget(format!("内存预算 `{trimmed}` 换算字节时发生算术溢出"))
+            CliError::invalid_budget(format!("Converting '{trimmed}' to bytes would overflow"))
         })?;
 
         // 校验可无损转换为当前平台 usize，且不等于 usize::MAX（Core 内部以 usize::MAX 表示未设置上限）。
         let as_usize = usize::try_from(total_bytes).map_err(|_| {
             CliError::invalid_budget(format!(
-                "内存预算 `{trimmed}` ({total_bytes} B) 超出当前平台地址空间上限"
+                "Budget '{trimmed}' ({total_bytes} B) exceeds this platform's address space"
             ))
         })?;
         if as_usize == usize::MAX {
             return Err(CliError::invalid_budget(
-                "内存预算不能等于 usize::MAX（Core 保留该值表示未设置上限）",
+                "Core reserves usize::MAX for unlimited memory",
             ));
         }
 
         let non_zero = NonZeroU64::new(total_bytes)
-            .ok_or_else(|| CliError::invalid_budget("内存预算必须为非零字节数"))?;
+            .ok_or_else(|| CliError::invalid_budget("Memory budget must be at least one byte"))?;
 
         Ok(Self {
             bytes: non_zero,

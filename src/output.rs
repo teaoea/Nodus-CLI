@@ -146,6 +146,22 @@ impl std::ops::DerefMut for CliError {
     }
 }
 
+// 仅翻译已核对的公开错误，不在宿主重判 Core 的业务分类或退出状态。
+fn core_reason(code: u32, fallback: &str) -> &str {
+    match code {
+        100001 => "Invalid input",
+        140139 => "The Nodus peer is not authorized",
+        140154 => "Timed out waiting for the remote management reply",
+        200001 => "Invalid YAML syntax",
+        200019 => "The listen port is below the minimum allowed value",
+        200044 => "Missing final rule",
+        200045 => "The final rule must appear exactly once at the end",
+        600005 => "I/O permission denied",
+        900001 => "The current state does not allow this operation",
+        _ => fallback,
+    }
+}
+
 impl CliError {
     fn new(detail: CliErrorDetail) -> Self {
         Self(Box::new(detail))
@@ -168,6 +184,12 @@ impl CliError {
     }
 
     /// 构造命令行参数或用法错误（退出码 `2`）。
+    pub(crate) fn unknown_command() -> Self {
+        let mut err = Self::usage("Unrecognized command");
+        err.recovery_hint = Some("Run nodus --help to see available commands.".into());
+        err
+    }
+
     pub fn usage(message: impl Into<String>) -> Self {
         Self::new(CliErrorDetail {
             exit_code: ExitCode::UsageError,
@@ -264,17 +286,20 @@ impl CliError {
     }
 
     pub(crate) fn ipc_timeout(phase: &'static str) -> Self {
-        let mut error = Self::daemon_unreachable(phase, "本地控制操作超时");
+        let mut error = Self::daemon_unreachable(phase, "Local control operation timed out");
         error.exit_code = ExitCode::TimeoutOrCancelled;
         error.name = "TimeoutOrCancelled".into();
         error
     }
 
     pub(crate) fn ipc_unconfirmed() -> Self {
-        let mut error = Self::daemon_unreachable("ipc-reply", "守护进程未确认本次变更结果");
+        let mut error =
+            Self::daemon_unreachable("ipc-reply", "The daemon did not confirm the change");
         error.exit_code = ExitCode::UnconfirmedOutcome;
         error.name = "UnconfirmedOutcome".into();
-        error.recovery_hint = Some("查询原控制端点的实例状态或活动配置后再决定是否重试".into());
+        error.recovery_hint = Some(
+            "Check the original control endpoint and active configuration before retrying.".into(),
+        );
         error
     }
 
@@ -291,6 +316,8 @@ impl CliError {
         };
         let phase = match body.phase.as_str() {
             "config-apply" => "config-apply",
+            "guest-delivery" => "guest-delivery",
+            "guest-output-create" => "guest-output-create",
             "mesh-binding-save" => "mesh-binding-save",
             "mesh-identity" => "mesh-identity",
             "daemon-close" => "daemon-close",
@@ -360,9 +387,27 @@ impl CliError {
     /// Core 分类与原始代码由预构建节点进程交付，不在 CLI 重建业务错误表。
     pub fn from_core_info(
         phase: &'static str,
-        info: CoreErrorInfo,
+        mut info: CoreErrorInfo,
         message_override: Option<String>,
     ) -> Self {
+        // 保留 Core 代码、位置和参数。宿主输出使用英文，不将本地化文案作为机器标识。
+        if !info.name.is_ascii() || !info.message.is_ascii() {
+            info.name = format!("CoreError{}", info.code);
+            let reason = match info.category.as_str() {
+                "unsupported" => "Unsupported operation",
+                "timeout" => "Operation timed out",
+                "permission" => "Permission denied",
+                "configuration" => "Invalid configuration",
+                _ => "Core rejected the operation",
+            };
+            info.message = core_reason(info.code, reason).to_owned();
+        }
+        for issue in &mut info.issues {
+            if !issue.name.is_ascii() || !issue.message.is_ascii() {
+                issue.name = format!("CoreError{}", issue.code);
+                issue.message = core_reason(issue.code, "Invalid configuration value").to_owned();
+            }
+        }
         let exit_code = match info.category.as_str() {
             "unsupported" => ExitCode::Unsupported,
             "timeout" => ExitCode::TimeoutOrCancelled,
@@ -385,9 +430,9 @@ impl CliError {
     }
     pub fn io(phase: &'static str, error: std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::PermissionDenied {
-            Self::permission_denied(phase, "文件或输出访问被拒绝")
+            Self::permission_denied(phase, "File or output access denied")
         } else {
-            Self::deployment_failed(phase, format!("I/O 操作失败：{:?}", error.kind()))
+            Self::deployment_failed(phase, format!("I/O operation failed ({:?})", error.kind()))
         }
     }
 }
@@ -496,7 +541,10 @@ where
     if json_mode {
         let envelope = JsonSuccessEnvelope::new(revision, data);
         let encoded = serde_json::to_string(&envelope).map_err(|_| {
-            CliError::deployment_failed("output-encode", "结果编码失败；已提交操作不会因此撤销")
+            CliError::deployment_failed(
+                "output-encode",
+                "Failed to encode the result. Committed changes remain in effect.",
+            )
         })?;
         writeln!(stdout, "{encoded}").map_err(|e| CliError::io("output-write", e))?;
     } else {
@@ -529,7 +577,7 @@ where
         let envelope = JsonErrorEnvelope::from_cli_error(err);
         let encoded = serde_json::to_string(&envelope).unwrap_or_else(|_| {
             format!(
-                r#"{{"ok":false,"schema_version":{},"error":{{"code":null,"name":"SerializationFailed","message":"错误序列化失败","phase":"{}","origin":"cli","exit_code":{}}}}}"#,
+                r#"{{"ok":false,"schema_version":{},"error":{{"code":null,"name":"SerializationFailed","message":"Failed to serialize error","phase":"{}","origin":"cli","exit_code":{}}}}}"#,
                 JSON_SCHEMA_VERSION,
                 err.phase,
                 err.exit_code.as_u8()
@@ -541,7 +589,7 @@ where
         if let Some(code) = err.core_code {
             writeln!(
                 stderr,
-                "错误 [{} | code={} | exit={}]: {}",
+                "Error [{} | code={} | exit={}]: {}",
                 err.phase,
                 code,
                 err.exit_code.as_u8(),
@@ -550,7 +598,7 @@ where
         } else {
             writeln!(
                 stderr,
-                "错误 [{} | {} | exit={}]: {}",
+                "Error [{} | {} | exit={}]: {}",
                 err.phase,
                 err.name,
                 err.exit_code.as_u8(),
@@ -562,7 +610,7 @@ where
                 (Some(line), Some(col)) => {
                     writeln!(
                         stderr,
-                        "  - {} (第 {} 行, 第 {} 列): {} [code={}]",
+                        "  - {} (line {}, column {}): {} [code={}]",
                         issue.field, line, col, issue.message, issue.code
                     )?;
                 }
@@ -576,10 +624,13 @@ where
             }
         }
         if err.issues_truncated {
-            writeln!(stderr, "  （更多配置问题已截断，单次最多显示 64 项）")?;
+            writeln!(
+                stderr,
+                "  Additional configuration issues omitted (limit 64)."
+            )?;
         }
         if let Some(hint) = &err.recovery_hint {
-            writeln!(stderr, "  提示: {hint}")?;
+            writeln!(stderr, "  Hint: {hint}")?;
         }
         stderr.flush()
     }

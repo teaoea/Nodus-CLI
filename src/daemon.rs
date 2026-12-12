@@ -5,7 +5,7 @@ use crate::{
     control::Action,
     ipc::{self, Endpoint, Outcome, Reply, VERSION},
     output::{CliError, JsonErrorEnvelope},
-    security::{resolve_authorized_path},
+    security::{read_secret_file_string, resolve_authorized_path},
 };
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -92,12 +92,12 @@ pub(crate) fn run(
                     let result = if request.version != VERSION || request.instance != instance {
                         Err(CliError::protocol_incompatible(
                             "ipc-generation",
-                            "请求协议版本或实例代次不匹配",
+                            "Request protocol or instance generation mismatch",
                         ))
                     } else if signals.stopping() {
                         Err(CliError::ipc_timeout("ipc-request"))
                     } else if request.id.is_empty() {
-                        Err(CliError::usage("IPC 请求缺少标识"))
+                        Err(CliError::usage("Missing IPC request ID"))
                     } else if request.action == Action::Stop {
                         return Ok((state.revision, Some((stream, request.id))));
                     } else {
@@ -122,8 +122,10 @@ pub(crate) fn run(
         Ok(result) => result,
         Err(mut failure) => {
             if let Some(cleanup) = closed.err().or_else(|| removed.err()) {
-                failure.recovery_hint =
-                    Some(format!("清理失败 [{}]: {}", cleanup.phase, cleanup.message));
+                failure.recovery_hint = Some(format!(
+                    "Cleanup failed [{}]: {}",
+                    cleanup.phase, cleanup.message
+                ));
             }
             return Err(failure);
         }
@@ -160,10 +162,10 @@ fn binding_failure(
     let failure = stopped.err();
     let detail = match &failure {
         Some(error) => format!(
-            "补偿关闭未确认（{}，{}），请用 status 核对节点",
+            "Rollback shutdown unconfirmed ({}, {}). Check the node with status.",
             error.phase, error.name
         ),
-        None => "已确认补偿关闭".to_owned(),
+        None => "Rollback shutdown confirmed".to_owned(),
     };
     primary.core_params = Some(json!({
         "network_id":network,"binding_phase":primary.phase,
@@ -172,7 +174,7 @@ fn binding_failure(
     }));
     primary.phase = "mesh-binding-save".into();
     primary.recovery_hint = Some(format!(
-        "节点 {network} {detail}。{}",
+        "Node {network} {detail}. {}",
         primary.recovery_hint.as_deref().unwrap_or_default()
     ));
     primary
@@ -194,6 +196,177 @@ struct State<'a> {
     reload_error: Option<crate::output::JsonErrorBody>,
 }
 
+/// 签发前固定父目录和匿名文件。任何失败都只关闭自己的描述符，不按用户路径清理。
+struct GuestOutput<'a> {
+    path: &'a Path,
+    directory: fs::File,
+    file: fs::File,
+}
+
+impl<'a> GuestOutput<'a> {
+    fn prepare(path: &'a Path) -> Result<Self, CliError> {
+        use nix::fcntl::{AtFlags, OFlag, openat};
+        use nix::sys::stat::{Mode, fstatat};
+        use std::os::unix::fs::MetadataExt;
+        let parent = path
+            .parent()
+            .ok_or_else(|| CliError::usage("Output path has no parent directory"))?;
+        let parent = crate::security::verify_private_directory(parent)?;
+        let failure = |e| CliError::io("guest-output-create", e);
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW).bits())
+            .open(parent)
+            .map_err(failure)?;
+        let meta = directory.metadata().map_err(failure)?;
+        if meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return Err(CliError::secret_policy(
+                "guest-output-create",
+                "Unsafe output directory",
+            ));
+        }
+        let name = path
+            .file_name()
+            .ok_or_else(|| CliError::usage("Missing output filename"))?;
+        match fstatat(&directory, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Err(nix::errno::Errno::ENOENT) => {}
+            Ok(_) => {
+                return Err(CliError::deployment_failed(
+                    "guest-output-create",
+                    "Output already exists. No guest key was issued.",
+                ));
+            }
+            Err(e) => return Err(failure(e.into())),
+        }
+        let file = openat(
+            &directory,
+            ".",
+            OFlag::O_TMPFILE | OFlag::O_WRONLY | OFlag::O_CLOEXEC,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+        )
+        .map_err(|e| failure(e.into()))?;
+        Ok(Self {
+            path,
+            directory,
+            file: file.into(),
+        })
+    }
+
+    // linkat 从本次打开的文件发布，不覆盖在等待 Core 期间出现的目标。
+    fn deliver(
+        &mut self,
+        mesh: &Value,
+        network: &str,
+        service: crate::control::RemoteAccessService,
+    ) -> Result<Value, CliError> {
+        use nix::fcntl::{AT_FDCWD, AtFlags};
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        let grant = &mesh["remote_access_guest"];
+        let service = match service {
+            crate::control::RemoteAccessService::Ssh => "ssh",
+            crate::control::RemoteAccessService::RemoteDesktop => "remote_desktop",
+        };
+        let fp = grant["fingerprint"].as_str().filter(|s| !s.is_empty());
+        let failure = |step: &str, cause: io::Error, published: bool| {
+            let status = if published {
+                "Published but not confirmed. No path was removed."
+            } else {
+                "Not published. Anonymous output discarded."
+            };
+            let mut err = CliError::deployment_failed(
+                "guest-delivery",
+                format!("Guest key issued. Delivery failed at {step}: {cause}. {status}"),
+            );
+            err.core_params = Some(json!({
+                "network_id": network,
+                "service": service,
+                "fingerprint": fp,
+                "issued": true,
+                "published": published,
+                "step": step,
+                "os_error": cause.raw_os_error(),
+                "cleanup": if published {"no_unlink"} else {"anonymous_file_discarded"}
+            }));
+            err.recovery_hint = Some(match fp {
+                Some(id) => format!(
+                    "Do not reissue automatically. Revoke only this grant with nodus mesh guest-revoke --network {network} --service {service} --fingerprint {id}"
+                ),
+                None => format!(
+                    "Check access-status for network {network}, service {service}. Fingerprint unavailable. Do not revoke all grants or reissue automatically."
+                ),
+            });
+            err
+        };
+        let key = grant["guest_key"]
+            .as_str()
+            .filter(|s| !s.is_empty() && fp.is_some())
+            .ok_or_else(|| failure("receipt", io::ErrorKind::InvalidData.into(), false))?;
+        self.file
+            .write_all(key.as_bytes())
+            .map_err(|e| failure("write", e, false))?;
+        self.file
+            .sync_all()
+            .map_err(|e| failure("file-sync", e, false))?;
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| failure("publish", io::ErrorKind::InvalidInput.into(), false))?;
+        // 如果等待期间父目录移走，不能将凭据发布到旧目录。
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| failure("publish", io::ErrorKind::InvalidInput.into(), false))?;
+        let current = fs::symlink_metadata(parent).map_err(|e| failure("publish", e, false))?;
+        let pinned = self
+            .directory
+            .metadata()
+            .map_err(|e| failure("publish", e, false))?;
+        if current.dev() != pinned.dev()
+            || current.ino() != pinned.ino()
+            || current.uid() != nix::unistd::geteuid().as_raw()
+            || current.mode() & 0o077 != 0
+        {
+            return Err(failure(
+                "publish",
+                io::Error::other("Output directory changed"),
+                false,
+            ));
+        }
+        let source = format!("/proc/self/fd/{}", self.file.as_raw_fd());
+        nix::unistd::linkat(
+            AT_FDCWD,
+            source.as_str(),
+            &self.directory,
+            name,
+            AtFlags::AT_SYMLINK_FOLLOW,
+        )
+        .map_err(|e| failure("publish", e.into(), false))?;
+        self.directory
+            .sync_all()
+            .map_err(|e| failure("directory-sync", e, true))?;
+        let actual = fs::symlink_metadata(self.path).map_err(|e| failure("verify", e, true))?;
+        let owned = self
+            .file
+            .metadata()
+            .map_err(|e| failure("verify", e, true))?;
+        if actual.dev() != owned.dev()
+            || actual.ino() != owned.ino()
+            || actual.nlink() != 1
+            || actual.mode() & 0o777 != 0o600
+            || actual.len() != key.len() as u64
+        {
+            return Err(failure(
+                "verify",
+                io::Error::other("Output changed during delivery"),
+                true,
+            ));
+        }
+        Ok(
+            json!({"network_id":network,"remote_access_guest":{"service":service,"fingerprint":fp,"ttl_minutes":grant["ttl_minutes"]}}),
+        )
+    }
+}
+
 impl State<'_> {
     fn request(
         &mut self,
@@ -202,16 +375,17 @@ impl State<'_> {
         phase: &'static str,
     ) -> Result<Value, CliError> {
         fields["operation"] = json!(operation);
-        let response = self
+        let mut response = self
             .core
-            .request(&fields)
+            .request(fields)
             .map_err(|e| core_error(phase, e))?;
         if response["success"] == true {
             return Ok(response);
         }
+        crate::core_process::wipe(&mut response);
         Err(CliError::protocol_incompatible(
             phase,
-            "Core 操作未返回成功结果",
+            "Core did not confirm success",
         ))
     }
 
@@ -220,7 +394,7 @@ impl State<'_> {
     }
 
     fn field(&mut self, operation: &str, options: Value, name: &str) -> Result<Value, CliError> {
-        Ok(self.core_result(operation, options)?[name].clone())
+        Ok(self.core_result(operation, options)?[name].take())
     }
 
     fn config_view(&mut self) -> Result<Value, CliError> {
@@ -231,7 +405,7 @@ impl State<'_> {
 
     fn apply(&mut self, source: &Path, expected: Option<u64>) -> Result<Outcome, CliError> {
         if !source.is_absolute() {
-            return Err(CliError::usage("配置文件必须为绝对路径"));
+            return Err(CliError::usage("Configuration path must be absolute"));
         }
         let source = resolve_authorized_path(source)?;
         // Core 对实际读取并提交的候选文档实施 Mesh 部署约束。
@@ -281,7 +455,7 @@ impl State<'_> {
     fn execute(&mut self, action: Action) -> Result<Outcome, CliError> {
         let data = match action {
             Action::Status => self.status()?,
-            Action::Stop => return Err(CliError::usage("停机应由控制循环受理")),
+            Action::Stop => return Err(CliError::usage("The control loop must handle shutdown")),
             Action::ConfigCurrent => self.config_view()?,
             Action::ConfigApply {
                 path,
@@ -318,6 +492,16 @@ impl State<'_> {
             Action::MeshHandshake { network_id, public_key } => {
                 self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"handshake","public_key":public_key}}), "mesh")?
             }
+            Action::MeshAdministrator { network_id, public_key, allow } => self.field(
+                "mesh_nodus_static",
+                json!({"network_id":network_id, "request":{"action":"administrator_set","public_key":public_key,"allow":allow}}),
+                "mesh",
+            )?,
+            Action::MeshAdministrators { network_id } => self.field(
+                "mesh_nodus_static",
+                json!({"network_id":network_id, "request":{"action":"administrators"}}),
+                "mesh",
+            )?,
             Action::MeshPeer { network_id, public_key, endpoint, allow } => {
                 self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"peer_set","public_key":public_key,"endpoint":endpoint,"allow":allow}}), "mesh")?
             }
@@ -326,8 +510,159 @@ impl State<'_> {
                 self.networks.remove(&network_id);
                 reply
             }
+            Action::MeshAccessStatus { network_id } => self.field(
+                "mesh_nodus_static",
+                json!({"network_id": network_id, "request": {"action": "remote_access_status"}}),
+                "mesh",
+            )?,
+            Action::MeshAccessSet {
+                network_id,
+                service,
+                enabled,
+                target,
+                desktop_protocol,
+                allow_peer_keys,
+            } => self.field(
+                "mesh_nodus_static",
+                json!({
+                    "network_id": network_id,
+                    "request": {
+                        "action": "remote_access_configure",
+                        "service": service,
+                        "enabled": enabled,
+                        "target": target,
+                        "desktop_protocol": desktop_protocol,
+                        "allow_peer_keys": allow_peer_keys
+                    }
+                }),
+                "mesh",
+            )?,
+            Action::MeshGuestGrant {
+                network_id,
+                service,
+                ttl_minutes,
+                output,
+            } => {
+                let mut destination = GuestOutput::prepare(&output)?;
+                let delivered = self.field(
+                    "mesh_nodus_static",
+                    json!({
+                        "network_id": network_id,
+                        "request": {
+                            "action": "remote_access_guest_grant",
+                            "service": service,
+                            "ttl_minutes": ttl_minutes
+                        }
+                    }),
+                    "mesh",
+                ).and_then(|mut mesh| {
+                    let result = destination.deliver(&mesh, &network_id, service);
+                    crate::core_process::wipe(&mut mesh);
+                    result
+                });
+                delivered?
+            }
+            Action::MeshGuestRenew {
+                network_id,
+                service,
+                fingerprint,
+                extend_minutes,
+            } => self.field(
+                "mesh_nodus_static",
+                json!({
+                    "network_id": network_id,
+                    "request": {
+                        "action": "remote_access_guest_renew",
+                        "service": service,
+                        "fingerprint": fingerprint,
+                        "extend_minutes": extend_minutes
+                    }
+                }),
+                "mesh",
+            )?,
+            Action::MeshGuestRevoke {
+                network_id,
+                service,
+                fingerprint,
+            } => self.field(
+                "mesh_nodus_static",
+                json!({
+                    "network_id": network_id,
+                    "request": {
+                        "action": "remote_access_guest_revoke",
+                        "service": service,
+                        "fingerprint": fingerprint
+                    }
+                }),
+                "mesh",
+            )?,
+            Action::MeshAccessQuery {
+                network_id,
+                public_key,
+                timeout_ms,
+            } => {
+                crate::control::validate_query(timeout_ms, None)?;
+                self.field(
+                    "mesh_nodus_static",
+                    json!({
+                        "network_id": network_id,
+                        "request": {
+                            "action": "remote_access_query",
+                            "public_key": public_key,
+                            "timeout_ms": timeout_ms
+                        }
+                    }),
+                    "mesh",
+                )?
+            }
+            Action::MeshForwardStart {
+                network_id,
+                public_key,
+                service,
+                bind,
+                access_key_file,
+            } => {
+                let secret = access_key_file
+                    .as_deref()
+                    .map(read_secret_file_string)
+                    .transpose()?;
+                let access_key = secret.as_ref().map(|s| s.expose_str().trim());
+                self.field(
+                    "mesh_nodus_static",
+                    json!({
+                        "network_id": network_id,
+                        "request": {
+                            "action": "remote_access_forward_start",
+                            "public_key": public_key,
+                            "service": service,
+                            "bind": bind,
+                            "access_key": access_key
+                        }
+                    }),
+                    "mesh",
+                )?
+            }
+            Action::MeshForwardStop {
+                network_id,
+                forward_id,
+            } => self.field(
+                "mesh_nodus_static",
+                json!({
+                    "network_id": network_id,
+                    "request": {
+                        "action": "remote_access_forward_stop",
+                        "forward_id": forward_id
+                    }
+                }),
+                "mesh",
+            )?,
+            Action::MeshForwards { network_id } => self.field(
+                "mesh_nodus_static",
+                json!({"network_id": network_id, "request": {"action": "remote_access_forwards"}}),
+                "mesh",
+            )?,
             Action::LogsConfigure{channel,enabled}=>{
-                self.log_request=self.log_request.checked_add(1).ok_or_else(||CliError::usage("日志请求标识耗尽"))?;
+                self.log_request=self.log_request.checked_add(1).ok_or_else(||CliError::usage("Log request IDs exhausted"))?;
                 self.core_result("log",json!({"request":{"action":"configure","schema_version":1,"request_id":self.log_request,"channel":channel.core(),"enabled":enabled}}))?
             }
             Action::LogsRead{channel}=>self.core_result("log",json!({"request":{"action":"read","channel":channel.core()}}))?,
@@ -354,12 +689,12 @@ impl State<'_> {
 
 fn export(path: &Path, data: &Value) -> Result<(), CliError> {
     if !path.is_absolute() {
-        return Err(CliError::usage("诊断输出路径必须为绝对路径"));
+        return Err(CliError::usage("Diagnostic output path must be absolute"));
     }
     let path = resolve_authorized_path(path)?;
     let parent = path
         .parent()
-        .ok_or_else(|| CliError::usage("诊断输出缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Diagnostic output path has no parent directory"))?;
     let stage = parent.join(format!(".nodus-diag-{}", ipc::identity()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -489,16 +824,53 @@ impl Drop for Signals {
 #[cfg(test)]
 #[test]
 fn binding_error_survives_failed_stop_and_ipc() {
-    let original = CliError::usage("绑定表超限");
-    let stop = CliError::deployment_failed("mesh-stop", "未关闭");
+    let original = CliError::usage("Binding table limit exceeded");
+    let stop = CliError::deployment_failed("mesh-stop", "Still open");
     let result = binding_failure(original.clone(), "test-handle", Err(stop));
-    let roundtrip =
-        CliError::from_ipc(JsonErrorEnvelope::from_cli_error(&result).error);
+    let roundtrip = CliError::from_ipc(JsonErrorEnvelope::from_cli_error(&result).error);
     assert_eq!(roundtrip.message, original.message);
     assert_eq!(roundtrip.phase, "mesh-binding-save");
     let params = roundtrip.core_params.as_ref().unwrap();
     assert_eq!(params["network_id"], "test-handle");
     assert_eq!(params["compensation"]["confirmed"], false);
     assert_eq!(params["compensation"]["error"]["phase"], "mesh-stop");
-    assert_eq!(params["compensation"]["error"]["message"], "未关闭");
+    assert_eq!(params["compensation"]["error"]["message"], "Still open");
+}
+
+#[cfg(test)]
+#[test]
+fn guest_delivery_failure_never_includes_the_secret() {
+    let mut output = GuestOutput {
+        path: Path::new("/dev/full"),
+        directory: fs::File::open("/dev").unwrap(),
+        file: OpenOptions::new().write(true).open("/dev/full").unwrap(),
+    };
+    let mesh = json!({"remote_access_guest":{"guest_key":"test-secret","fingerprint":"test-fp"}});
+    let error = output
+        .deliver(
+            &mesh,
+            "test-handle",
+            crate::control::RemoteAccessService::Ssh,
+        )
+        .unwrap_err();
+    let envelope = JsonErrorEnvelope::from_cli_error(&error);
+    assert!(
+        !serde_json::to_string(&envelope)
+            .unwrap()
+            .contains("test-secret")
+    );
+    let error = CliError::from_ipc(envelope.error);
+    assert_eq!(error.phase, "guest-delivery");
+    assert_eq!(error.core_params.as_ref().unwrap()["step"], "write");
+    assert_eq!(
+        error.core_params.as_ref().unwrap()["os_error"],
+        nix::errno::Errno::ENOSPC as i32
+    );
+    assert!(
+        error
+            .recovery_hint
+            .as_ref()
+            .unwrap()
+            .contains("--network test-handle --service ssh --fingerprint test-fp")
+    );
 }

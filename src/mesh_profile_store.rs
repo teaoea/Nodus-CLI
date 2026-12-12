@@ -31,7 +31,7 @@ pub(crate) fn initialize(
     let output = source.path().to_owned();
     let parent = output
         .parent()
-        .ok_or_else(|| CliError::usage("配置输出缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Configuration output has no parent directory"))?;
     let reserved = binding_path()?;
     if output.file_name() == reserved.file_name()
         && (output == reserved
@@ -40,13 +40,15 @@ pub(crate) fn initialize(
                 .and_then(|p| p.canonicalize().ok())
                 .is_some_and(|p| parent.canonicalize().is_ok_and(|dir| dir == p)))
     {
-        return Err(CliError::usage("配置路径不能占用本机绑定表"));
+        return Err(CliError::usage(
+            "Configuration path conflicts with the local binding table",
+        ));
     }
     if source.device() {
         // 主 YAML 由宿主维护，节点私密材料只进入设备状态，不能覆盖主配置。
         let address = bind
             .parse()
-            .map_err(|_| CliError::usage("监听地址必须为 IP"))?;
+            .map_err(|_| CliError::usage("Bind address must be an IP address"))?;
         // 单次命令只解析一次服务路径，防止重载单元期间初始化到另一文件。
         if crate::config_home::installed() {
             crate::config_home::initialize(Some(&output))?;
@@ -56,19 +58,21 @@ pub(crate) fn initialize(
         crate::core_bridge::check_config_file(&output, crate::core_bridge::ConfigKind::Main, None)?;
         return update_bindings(&output, |entries, key| {
             if entries.contains_key(&key) {
-                return Err(CliError::usage("默认节点已初始化，禁止覆盖"));
+                return Err(CliError::usage(
+                    "Default node already initialized. Refusing to overwrite it.",
+                ));
             }
             let mut generated = Document(core_process::once(
                 json!({"op":"generate_profile","name":name,"bind":bind}),
             )?);
             let public_key = generated.0["public_key"]
                 .as_str()
-                .ok_or_else(|| CliError::protocol_incompatible("mesh-init", "缺少公钥"))?
+                .ok_or_else(|| CliError::protocol_incompatible("mesh-init", "Missing public key"))?
                 .to_owned();
             let Value::String(yaml) = generated.0["profile_yaml"].take() else {
                 return Err(CliError::protocol_incompatible(
                     "mesh-init",
-                    "Core 未返回节点配置",
+                    "Core did not return a node configuration",
                 ));
             };
             entries.insert(
@@ -90,7 +94,9 @@ pub(crate) fn initialize(
         .try_exists()
         .map_err(|e| CliError::io("mesh-init", e))?
     {
-        return Err(CliError::usage("配置已存在，禁止重新初始化或覆盖"));
+        return Err(CliError::usage(
+            "Configuration already exists. Refusing to overwrite it.",
+        ));
     }
     security::verify_private_directory(parent)?;
     use nix::fcntl::{AT_FDCWD, Flock, FlockArg, RenameFlags, renameat2};
@@ -98,7 +104,11 @@ pub(crate) fn initialize(
     let lock = Flock::lock(directory, FlockArg::LockExclusiveNonblock)
         .map_err(|(_, e)| CliError::io("mesh-init-lock", e.into()))?;
     match fs::symlink_metadata(&output) {
-        Ok(_) => return Err(CliError::usage("配置已存在，禁止重新初始化或覆盖")),
+        Ok(_) => {
+            return Err(CliError::usage(
+                "Configuration already exists. Refusing to overwrite it.",
+            ));
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(CliError::io("mesh-init", e)),
     }
@@ -106,7 +116,7 @@ pub(crate) fn initialize(
         name: name.into(),
         bind: bind
             .parse()
-            .map_err(|_| CliError::usage("监听地址必须为 IP"))?,
+            .map_err(|_| CliError::usage("Bind address must be an IP address"))?,
         autostart: false,
         expected_public_key: None,
         identity: None,
@@ -114,9 +124,9 @@ pub(crate) fn initialize(
     let mut generated =
         core_process::once(json!({"op":"generate_profile","name":name,"bind":bind}))?;
     let result = (|| {
-        let yaml = generated["profile_yaml"]
-            .as_str()
-            .ok_or_else(|| CliError::protocol_incompatible("mesh-init", "Core 未返回节点配置"))?;
+        let yaml = generated["profile_yaml"].as_str().ok_or_else(|| {
+            CliError::protocol_incompatible("mesh-init", "Core did not return a node configuration")
+        })?;
         let stage = parent.join(format!(".nodus-profile-{}", ipc::identity()));
         let mut file = OpenOptions::new()
             .write(true)
@@ -225,27 +235,30 @@ fn edit(
     let binding = load_binding(&profile)?;
     let embedded = source.device();
     if embedded != binding.identity.is_some() {
-        return Err(CliError::usage("配置来源与设备记录不符"));
+        return Err(CliError::usage(
+            "Configuration source conflicts with the device record",
+        ));
     }
     if !embedded {
         security::verify_private_directory(
             profile
                 .parent()
-                .ok_or_else(|| CliError::usage("节点配置缺少父目录"))?,
+                .ok_or_else(|| CliError::usage("Node configuration has no parent directory"))?,
         )?;
     }
     let original = binding.input(source)?;
     let text = std::str::from_utf8(original.expose_bytes())
-        .map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+        .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
     let document = change(text)?;
     // JSON 流式语法属于 YAML；使用已有 serde_json，避免另引入 YAML 库或不完整的行编辑解析器。
     // 完整文档保留未修改节点及其字段，格式和注释会规范化。
-    let yaml =
-        Zeroizing::new(serde_json::to_string_pretty(&document.0).map_err(|_| {
-            CliError::protocol_incompatible("mesh-profile-encode", "无法编码节点配置")
-        })?);
+    let yaml = Zeroizing::new(serde_json::to_string_pretty(&document.0).map_err(|_| {
+        CliError::protocol_incompatible("mesh-profile-encode", "Cannot encode node configuration")
+    })?);
     if yaml.len() > security::MAX_SECRET_FILE_BYTES {
-        return Err(CliError::usage("编辑后的节点配置超过私有配置读取容量"));
+        return Err(CliError::usage(
+            "Edited configuration exceeds the private file size limit",
+        ));
     }
     core_process::once(json!({"op":"check_yaml","kind":"mesh","yaml":yaml.as_str()}))?;
     if embedded {
@@ -253,11 +266,11 @@ fn edit(
             let identity = entries
                 .get_mut(&key)
                 .and_then(|b| b.identity.as_mut())
-                .ok_or_else(|| CliError::usage("缺少默认节点身份"))?;
+                .ok_or_else(|| CliError::usage("Missing default node identity"))?;
             if identity.0.as_bytes() != original.expose_bytes() {
                 return Err(CliError::deployment_failed(
                     "mesh-profile-changed",
-                    "编辑期间身份已变更",
+                    "Identity changed during editing",
                 ));
             }
             let changed = identity.0 != *yaml;
@@ -269,7 +282,7 @@ fn edit(
     }
     let parent = profile
         .parent()
-        .ok_or_else(|| CliError::usage("节点配置缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Node configuration has no parent directory"))?;
     security::verify_private_directory(parent)?;
     let directory =
         fs::File::open(parent).map_err(|e| CliError::io("mesh-profile-directory", e))?;
@@ -279,7 +292,7 @@ fn edit(
     if current.expose_bytes() != original.expose_bytes() {
         return Err(CliError::deployment_failed(
             "mesh-profile-changed",
-            "配置在编辑期间发生变化，未发布候选配置",
+            "Configuration changed during editing. Changes were not published.",
         ));
     }
     if current.expose_bytes() == yaml.as_bytes() {
@@ -308,7 +321,7 @@ fn edit(
             Ok(_) => Err(CliError::io("mesh-profile-cleanup", e)),
             Err(mut primary) => {
                 primary.recovery_hint = Some(format!(
-                    "原操作失败；本次临时文件清理也失败（{:?}），请检查私有配置目录",
+                    "Operation and temporary file cleanup failed ({:?}). Check the private configuration directory.",
                     e.kind()
                 ));
                 Err(primary)
@@ -337,10 +350,16 @@ pub(crate) fn fetch_tunnel(
             .get("profile_yaml")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                CliError::protocol_incompatible("tunnel-prepare", "Core 未返回私有候选配置")
+                CliError::protocol_incompatible(
+                    "tunnel-prepare",
+                    "Core did not return the private candidate configuration",
+                )
             })?;
         let value = serde_json::from_str(candidate).map_err(|_| {
-            CliError::protocol_incompatible("tunnel-prepare", "Core 候选配置编码无效")
+            CliError::protocol_incompatible(
+                "tunnel-prepare",
+                "Invalid candidate configuration encoding from Core",
+            )
         })?;
         Ok(Document(value))
     })?;
@@ -371,20 +390,24 @@ fn profile_key(profile: &Path) -> Result<String, CliError> {
     security::resolve_authorized_path(profile)?
         .to_str()
         .map(str::to_owned)
-        .ok_or_else(|| CliError::usage("配置路径必须为 UTF-8"))
+        .ok_or_else(|| CliError::usage("Configuration path must be UTF-8"))
 }
 fn bindings(path: &Path) -> Result<std::collections::BTreeMap<String, DeviceBinding>, CliError> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(e) => Err(CliError::io("mesh-binding-read", e)),
         Ok(_) => serde_json::from_slice(security::read_secret_file_bytes(path)?.expose_bytes())
-            .map_err(|_| CliError::usage("本机绑定文件无效，原文件已保留")),
+            .map_err(|_| CliError::usage("Invalid local binding file. Original file preserved.")),
     }
 }
 pub(crate) fn load_binding(profile: &Path) -> Result<DeviceBinding, CliError> {
     bindings(&binding_path()?)?
         .remove(&profile_key(profile)?)
-        .ok_or_else(|| CliError::usage("此设备尚未绑定该配置，请执行 mesh start --name <名称>"))
+        .ok_or_else(|| {
+            CliError::usage(
+                "This device has no binding for this configuration. Run mesh start --name <NAME>.",
+            )
+        })
 }
 pub(crate) fn save_binding(profile: &Path, binding: DeviceBinding) -> Result<(), CliError> {
     update_bindings(profile, |entries, key| {
@@ -396,7 +419,7 @@ pub(crate) fn save_binding(profile: &Path, binding: DeviceBinding) -> Result<(),
         {
             return Err(CliError::deployment_failed(
                 "mesh-binding-changed",
-                "节点身份已变化，未覆盖设备状态",
+                "Node identity changed. Device state preserved.",
             ));
         }
         entries.insert(key, binding);
@@ -415,7 +438,7 @@ fn update_bindings<T>(
     let path = binding_path()?;
     let parent = path
         .parent()
-        .ok_or_else(|| CliError::usage("本机绑定缺少目录"))?;
+        .ok_or_else(|| CliError::usage("Missing local binding directory"))?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -431,11 +454,11 @@ fn update_bindings<T>(
     let value = update(&mut entries, key)?;
     let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(security::MAX_SECRET_FILE_BYTES));
     serde_json::to_writer(&mut *bytes, &entries)
-        .map_err(|_| CliError::usage("无法编码本机绑定"))?;
+        .map_err(|_| CliError::usage("Cannot encode local bindings"))?;
     if bytes.len() > security::MAX_SECRET_FILE_BYTES {
         return Err(CliError::deployment_failed(
             "mesh-binding-capacity",
-            "本机绑定表超过私有文件容量，原表已保留",
+            "Binding table exceeds the private file size limit. Original table preserved.",
         ));
     }
     let stage = parent.join(format!(".mesh-binding-{}", ipc::identity()));
@@ -463,7 +486,7 @@ impl DeviceBinding {
         let identity = self
             .identity
             .as_ref()
-            .ok_or_else(|| CliError::usage("请先执行 mesh init"))?;
+            .ok_or_else(|| CliError::usage("Run mesh init first"))?;
         Ok(security::ManagedSecretBytes::new(
             identity.0.as_bytes().to_vec(),
         ))
@@ -475,9 +498,9 @@ impl DeviceBinding {
     ) -> Result<security::ManagedSecretBytes, CliError> {
         match source {
             MeshSource::Device(_) => self.device_input(),
-            MeshSource::File(_) if self.identity.is_some() => {
-                Err(CliError::usage("独立配置路径已用于设备身份"))
-            }
+            MeshSource::File(_) if self.identity.is_some() => Err(CliError::usage(
+                "The profile path is already used by a device identity",
+            )),
             MeshSource::File(path) => security::read_secret_file_bytes(path),
         }
     }
@@ -490,7 +513,7 @@ pub(crate) fn inspect(source: &MeshSource) -> Result<Value, CliError> {
         MeshSource::Device(_) => load_binding(profile)?.device_input()?,
     };
     let text = std::str::from_utf8(bytes.expose_bytes())
-        .map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+        .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
     let mut prepared = Document(core_process::once(
         json!({"op":"prepare_profile","request":{"profile_yaml":text}}),
     )?);
@@ -507,7 +530,7 @@ pub(crate) fn select(
     let bind = match bind {
         Some(value) => value
             .parse()
-            .map_err(|_| CliError::usage("监听地址必须为 IP"))?,
+            .map_err(|_| CliError::usage("Bind address must be an IP address"))?,
         None => previous
             .as_ref()
             .filter(|b| b.name == name)
@@ -532,7 +555,7 @@ pub(crate) fn startup(config: &Path) -> Result<Option<DeviceBinding>, CliError> 
             if b.identity.is_none() || b.expected_public_key.is_none() {
                 return Err(CliError::deployment_failed(
                     "mesh-autostart",
-                    "自启设备缺少身份或公钥",
+                    "Autostart device has no identity or public key",
                 ));
             }
             Ok(Some(b))
@@ -545,7 +568,7 @@ fn verify_identity(binding: &DeviceBinding) -> Result<(), CliError> {
     let identity = binding
         .identity
         .as_ref()
-        .ok_or_else(|| CliError::usage("请先执行 mesh init"))?;
+        .ok_or_else(|| CliError::usage("Run mesh init first"))?;
     let prepared = Document(core_process::once(
         json!({"op":"prepare_profile","request":{
             "profile_yaml":identity.0,"local_name":binding.name
@@ -556,7 +579,7 @@ fn verify_identity(binding: &DeviceBinding) -> Result<(), CliError> {
     {
         return Err(CliError::deployment_failed(
             "mesh-autostart",
-            "设备公钥与预期不符",
+            "Device public key mismatch",
         ));
     }
     Ok(())
@@ -569,7 +592,7 @@ pub(crate) fn autostart(config: &Path, enabled: Option<bool>) -> Result<Value, C
             let binding = entries
                 .get_mut(&key)
                 .filter(|b| b.identity.is_some())
-                .ok_or_else(|| CliError::usage("请先执行 mesh init"))?;
+                .ok_or_else(|| CliError::usage("Run mesh init first"))?;
             if value {
                 verify_identity(binding)?;
             }

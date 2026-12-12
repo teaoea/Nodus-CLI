@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 pub(crate) fn export(input: &Path, output: &Path) -> Result<Value, CliError> {
     let bytes = security::read_secret_file_bytes(input)?;
     let mut value: Value = serde_json::from_slice(bytes.expose_bytes())
-        .map_err(|_| CliError::usage("入网配置不是有效 JSON"))?;
+        .map_err(|_| CliError::usage("Invalid join configuration JSON"))?;
     // 兼容 Core 启动文件与 App 的既有导入格式。只投影入网字段，不导出身份或控制授权计划。
     if let Some(directory) = value.get("directory") {
         value = json!({"kind":"nodus", "name":value["name"], "network_id":value["network_id"],
@@ -52,14 +52,15 @@ pub(crate) fn export(input: &Path, output: &Path) -> Result<Value, CliError> {
         || value["minimum_revision"].as_u64().is_none()
     {
         return Err(CliError::usage(
-            "需要完整 Nodus 入网配置，不能以节点身份文件生成二维码",
+            "A complete Nodus join configuration is required. A node identity file cannot generate a QR code.",
         ));
     }
     let payload = Zeroizing::new(
-        serde_json::to_string(&value).map_err(|_| CliError::usage("入网配置无法编码"))?,
+        serde_json::to_string(&value)
+            .map_err(|_| CliError::usage("Cannot encode the join configuration"))?,
     );
     let qr = QrCode::encode_text(&payload, QrCodeEcc::Medium)
-        .map_err(|_| CliError::usage("入网配置超过二维码容量"))?;
+        .map_err(|_| CliError::usage("Join configuration exceeds QR capacity"))?;
     let side = qr.size() + 8; // QR 标准静区四个模块。
     let mut svg = Zeroizing::new(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {side} {side}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"white\"/><path fill=\"black\" d=\""
@@ -68,7 +69,7 @@ pub(crate) fn export(input: &Path, output: &Path) -> Result<Value, CliError> {
         for x in 0..qr.size() {
             if qr.get_module(x, y) {
                 write!(&mut *svg, "M{},{}h1v1h-1z", x + 4, y + 4)
-                    .map_err(|_| CliError::usage("二维码编码失败"))?;
+                    .map_err(|_| CliError::usage("QR encoding failed"))?;
             }
         }
     }
@@ -76,7 +77,7 @@ pub(crate) fn export(input: &Path, output: &Path) -> Result<Value, CliError> {
     let output = security::resolve_authorized_path(output)?;
     let parent = output
         .parent()
-        .ok_or_else(|| CliError::usage("输出缺少父目录"))?;
+        .ok_or_else(|| CliError::usage("Output path has no parent directory"))?;
     security::verify_private_directory(parent)?;
     let stage = parent.join(format!(".nodus-qr-{}", crate::ipc::identity()));
     let result = (|| {

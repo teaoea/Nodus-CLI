@@ -24,7 +24,7 @@ impl ConfigKind {
             "main" => Ok(Self::Main),
             "mesh" => Ok(Self::Mesh),
             other => Err(CliError::usage(format!(
-                "无效的配置类型 `--kind {other}`（可选值：main、mesh）"
+                "Invalid --kind '{other}'. Use main or mesh."
             ))),
         }
     }
@@ -117,7 +117,7 @@ pub struct ConfigCheckReport {
 }
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, CliError> {
     serde_json::from_value(value)
-        .map_err(|_| CliError::protocol_incompatible("core-response", "Core 返回的数据不符合协议"))
+        .map_err(|_| CliError::protocol_incompatible("core-response", "Invalid Core response"))
 }
 fn config_call(request: Value) -> Result<Value, CliError> {
     core_process::once(request).map_err(|mut error| {
@@ -134,7 +134,7 @@ pub fn check_config_file(
     let resolved = resolve_authorized_path(path)?;
     let path = resolved
         .to_str()
-        .ok_or_else(|| CliError::usage("配置文件路径不是有效 UTF-8"))?
+        .ok_or_else(|| CliError::usage("Configuration path is not valid UTF-8"))?
         .to_owned();
     let (main_summary, mesh_summary) = match kind {
         ConfigKind::Main => {
@@ -151,7 +151,7 @@ pub fn check_config_file(
                 crate::security::read_secret_file_bytes(&resolved)?
             };
             let yaml = std::str::from_utf8(bytes.expose_bytes())
-                .map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
+                .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
             let data = config_call(
                 json!({"op":"check_yaml","yaml":yaml,"kind":"mesh","memory_budget":budget.map(|b|b.memory.bytes_u64()).unwrap_or(0)}),
             )?;
@@ -159,7 +159,10 @@ pub fn check_config_file(
                 .get("profile_summary")
                 .filter(|v| v.is_object())
                 .ok_or_else(|| {
-                    CliError::protocol_incompatible("config-check", "Core 未返回节点配置摘要")
+                    CliError::protocol_incompatible(
+                        "config-check",
+                        "Core did not return a node configuration summary",
+                    )
                 })?
                 .clone();
             (None, Some(summary))

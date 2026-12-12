@@ -41,12 +41,21 @@ fn command(program: &str) -> Command {
     cmd
 }
 
+// 外部协调器可能使用本地化诊断。只透传英文输出，保留委派阶段和退出分类。
+fn diagnostic(stderr: &[u8], fallback: &'static str) -> String {
+    if stderr.is_ascii() && !stderr.trim_ascii().is_empty() {
+        String::from_utf8_lossy(stderr).trim().to_owned()
+    } else {
+        fallback.to_owned()
+    }
+}
+
 fn result(output: std::process::Output, phase: &'static str) -> Result<Value, CliError> {
     if !output.status.success() {
         // 委派工具只输出安全失败原因；官方运行组件原始输出保存在私有文件，不在此转发。
         let message = format!(
-            "部署步骤失败 [{phase}]：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "Deployment step failed [{phase}]: {}",
+            diagnostic(&output.stderr, "The deployment tool failed")
         );
         return Err(match output.status.code() {
             Some(64) => CliError::usage(message),
@@ -55,14 +64,15 @@ fn result(output: std::process::Output, phase: &'static str) -> Result<Value, Cl
         });
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|_| CliError::deployment_failed(phase, "运行组件未返回有效 JSON"))
+        .map_err(|_| CliError::deployment_failed(phase, "Invalid JSON from runtime component"))
 }
 
 fn coordinator_result(output: std::process::Output) -> Result<Value, CliError> {
     if output.status.code() == Some(2) {
-        return Err(CliError::usage(
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ));
+        return Err(CliError::usage(diagnostic(
+            &output.stderr,
+            "Invalid invitation arguments",
+        )));
     }
     result(output, "invite")
 }
@@ -75,18 +85,19 @@ fn nodus_result(output: std::process::Output) -> Result<Value, CliError> {
         data: Option<Value>,
         error: Option<crate::output::JsonErrorBody>,
     }
-    let receipt: Receipt = serde_json::from_slice(&output.stdout)
-        .map_err(|_| CliError::deployment_failed("invite-qr", "二维码子进程未返回有效错误协议"))?;
+    let receipt: Receipt = serde_json::from_slice(&output.stdout).map_err(|_| {
+        CliError::deployment_failed("invite-qr", "Invalid error response from QR subprocess")
+    })?;
     if receipt.schema_version != 1 {
         return Err(CliError::deployment_failed(
             "invite-qr",
-            "二维码子进程协议版本不匹配",
+            "QR subprocess protocol mismatch",
         ));
     }
     if receipt.ok && output.status.success() {
-        return receipt
-            .data
-            .ok_or_else(|| CliError::deployment_failed("invite-qr", "二维码子进程缺少结果"));
+        return receipt.data.ok_or_else(|| {
+            CliError::deployment_failed("invite-qr", "Missing QR subprocess result")
+        });
     }
     if !receipt.ok
         && let Some(body) = receipt.error
@@ -96,11 +107,17 @@ fn nodus_result(output: std::process::Output) -> Result<Value, CliError> {
     }
     Err(CliError::deployment_failed(
         "invite-qr",
-        "二维码子进程退出状态与错误回执不一致",
+        "QR subprocess exit status conflicts with its error response",
     ))
 }
 
 pub(crate) fn tailnet(args: &[String]) -> Result<Value, CliError> {
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("install" | "status" | "start" | "stop" | "up" | "down" | "uninstall")
+    ) {
+        return Err(CliError::unknown_command());
+    }
     let mut cmd = command("/bin/bash");
     cmd.arg("-s").arg("--").args(args).stdin(Stdio::piped());
     let mut child = cmd
@@ -126,7 +143,7 @@ pub(crate) fn invite(args: &[String]) -> Result<Value, CliError> {
         Some("create") => "invite",
         Some("export") => "export-invite",
         Some("revoke") => "revoke-invite",
-        _ => return Err(CliError::usage("invite 需要 create/export/revoke")),
+        _ => return Err(CliError::unknown_command()),
     };
     let mut database = "/var/lib/nodus-coordinator/registry.sqlite".to_owned();
     let mut program = "/usr/local/libexec/nodus-coordinator.py".to_owned();
@@ -137,12 +154,12 @@ pub(crate) fn invite(args: &[String]) -> Result<Value, CliError> {
     while index < args.len() {
         let flag = &args[index];
         if !takes_value(flag) {
-            return Err(CliError::usage("未知邀请选项"));
+            return Err(CliError::usage("Unknown invite option"));
         }
         let value = args
             .get(index + 1)
             .filter(|s| s.as_str() != "--")
-            .ok_or_else(|| CliError::usage("邀请选项缺少值"))?;
+            .ok_or_else(|| CliError::usage("Missing invite option value"))?;
         match flag.as_str() {
             "--database" => database = value.clone(),
             "--coordinator" => program = value.clone(),
@@ -157,7 +174,9 @@ pub(crate) fn invite(args: &[String]) -> Result<Value, CliError> {
         index += 2;
     }
     if qr.is_some() && output_path.is_none() {
-        return Err(CliError::usage("--qr-output 需要 --output 私有入网配置"));
+        return Err(CliError::usage(
+            "--qr-output requires a private join configuration specified by --output",
+        ));
     }
     let root = nix::unistd::geteuid().is_root();
     let mut cmd = if root {
@@ -186,7 +205,7 @@ pub(crate) fn invite(args: &[String]) -> Result<Value, CliError> {
         } else {
             let path = executable
                 .to_str()
-                .ok_or_else(|| CliError::usage("无效程序路径"))?;
+                .ok_or_else(|| CliError::usage("Invalid executable path"))?;
             command(path)
         };
         cmd.args(["--json", "mesh", "qr", "--input", &input, "--output", &qr]);
@@ -196,7 +215,7 @@ pub(crate) fn invite(args: &[String]) -> Result<Value, CliError> {
         )
         .map_err(|mut error| {
             error.recovery_hint =
-                Some("邀请配置已生成；检查 --output 后用 mesh qr 重试，不要重新创建邀请".into());
+                Some("Invitation created. Check --output and retry with mesh qr. Do not recreate the invitation.".into());
             error
         })?;
         receipt["qr"] = result;

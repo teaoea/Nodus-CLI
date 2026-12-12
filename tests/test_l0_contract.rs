@@ -121,7 +121,17 @@ fn test_l0_02_json_mode_parameter_errors_on_stdout() {
     let (code, stdout, stderr) = run_in_memory(&["nonexistent-subcmd"]);
     assert_eq!(code, ExitCode::UsageError);
     assert!(stdout.is_empty());
-    assert!(stderr.contains("未知的子命令"));
+    assert!(stderr.contains("Unrecognized command") && stderr.contains("nodus --help"));
+    for group in [
+        "mesh", "config", "logs", "diag", "tailnet", "invite", "help",
+    ] {
+        let (code, stdout, stderr) = run_in_memory(&["--json", group, "removed"]);
+        assert_eq!(code, ExitCode::UsageError);
+        assert!(stderr.is_empty());
+        let env: JsonErrorEnvelope = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(env.error.message, "Unrecognized command");
+        assert!(env.error.recovery_hint.unwrap().contains("nodus --help"));
+    }
 }
 
 #[test]
@@ -134,7 +144,7 @@ fn test_l0_01_and_02_offline_config_check_and_summary_preserves_core_codes() {
     )
     .expect("write valid config");
 
-    // 1. 有效配置校验通过（JSON 模式）
+    // 1. 有效Configuration valid（JSON 模式）
     let valid_str = valid_path.to_str().unwrap();
     let (code, stdout, stderr) = run_in_memory(&[
         "config",
@@ -159,7 +169,7 @@ fn test_l0_01_and_02_offline_config_check_and_summary_preserves_core_codes() {
     assert_eq!(code, ExitCode::Success);
     assert!(stderr.is_empty());
     assert!(stdout.contains("7890"));
-    assert!(stdout.contains("内联规则数"));
+    assert!(stdout.contains("Inline rules"));
 
     // 3. 无效配置（缺少 final 规则且监听端口低于 1054）：必须返回退出码 3 (ConfigInvalid)，
     // 并完整保留 Core 原始六位错误代码及行列号定位
@@ -178,6 +188,8 @@ fn test_l0_01_and_02_offline_config_check_and_summary_preserves_core_codes() {
         serde_json::from_str(&stdout).expect("valid config error json");
     assert!(!err_env.ok);
     assert_eq!(err_env.error.exit_code, ExitCode::ConfigInvalid.as_u8());
+    assert!(stdout.is_ascii());
+    assert!(err_env.error.message.contains("listen port"));
     assert_eq!(err_env.error.code, Some(200019));
     assert!(err_env.error.issues.len() >= 2);
     assert_eq!(err_env.error.issues[0].field, "port");
@@ -558,7 +570,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
                 let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
                 assert_eq!(envelope["ok"], true);
             } else {
-                assert!(String::from_utf8_lossy(&out.stdout).contains("配置校验通过"));
+                assert!(String::from_utf8_lossy(&out.stdout).contains("Configuration valid"));
             }
         }
     }
@@ -569,7 +581,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(2));
     assert!(missing.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("缺少参数值"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Missing value"));
 
     // 2. 参数终止符 `--` 之后的 `--json` 只作为字面位置参数，不触发 JSON 输出模式（无论成功还是失败）
     let out_ok = ProcessCommand::new(&bin)
@@ -581,7 +593,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
     assert!(out_ok.stderr.is_empty());
     let out_ok_str = String::from_utf8_lossy(&out_ok.stdout);
     // 应当是人类可读模式输出，而非 JSON 信封
-    assert!(out_ok_str.contains("配置校验通过"));
+    assert!(out_ok_str.contains("Configuration valid"));
     assert!(!out_ok_str.trim_start().starts_with('{'));
 
     // 当 `--` 之后的多余字面参数包含 `--json` 导致解析错误时，同样保持人类可读错误模式（stderr 输出，stdout 为空）
@@ -594,7 +606,7 @@ fn test_cli_l0_04_terminator_and_shortcut_json_boundary_consistency() {
         Some(ExitCode::UsageError.as_u8() as i32)
     );
     assert!(out_err.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out_err.stderr).contains("多余的位置参数"));
+    assert!(String::from_utf8_lossy(&out_err.stderr).contains("Unexpected positional argument"));
 }
 
 #[test]
@@ -644,7 +656,7 @@ fn test_cli_l0_04_help_topic_suffix_validation() {
         .unwrap();
     assert_eq!(human.status.code(), Some(2));
     assert!(human.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&human.stderr).contains("--json"));
+    assert!(String::from_utf8_lossy(&human.stderr).contains("Unrecognized command"));
 }
 
 #[test]
@@ -756,14 +768,14 @@ fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
         "dns_query",
     ] {
         let error = core
-            .request(&serde_json::json!({"operation":operation}))
+            .request(serde_json::json!({"operation":operation}))
             .unwrap_err();
         assert_eq!(error.exit_code, ExitCode::Unsupported);
     }
-    let denied = core.request(&serde_json::json!({"operation":"mesh_network_stop", "network_id":handle, "transaction":1})).unwrap_err();
+    let denied = core.request(serde_json::json!({"operation":"mesh_network_stop", "network_id":handle, "transaction":1})).unwrap_err();
     assert_eq!(denied.exit_code, ExitCode::Unsupported);
     let current = core
-        .request(&serde_json::json!({"operation":"mesh_status", "network_id":handle}))
+        .request(serde_json::json!({"operation":"mesh_status", "network_id":handle}))
         .unwrap();
     assert_eq!(
         current["mesh"]["static_nodus"]["local_node_public_key"],
@@ -772,7 +784,7 @@ fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
     core.close().unwrap();
     core.close().unwrap();
     let error = core
-        .request(&serde_json::json!({"operation":"mesh_status", "network_id":handle}))
+        .request(serde_json::json!({"operation":"mesh_status", "network_id":handle}))
         .unwrap_err();
     assert_eq!(error.phase, "core-request");
     assert!(error.core_code.is_none());

@@ -5,7 +5,7 @@ use crate::{
     control::Action,
     ipc::{self, Endpoint, Outcome, Reply, VERSION},
     output::{CliError, JsonErrorEnvelope},
-    security::{read_secret_file_bytes, resolve_authorized_path},
+    security::{resolve_authorized_path},
 };
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -36,7 +36,6 @@ pub(crate) fn run(
     default_socket: bool,
     configuration: &Path,
     budget: Option<ResourceBudgetConfig>,
-    mesh_bootstrap: Option<&Path>,
 ) -> Result<Outcome, CliError> {
     let signals = Signals::new()?;
     let mut endpoint = Endpoint::bind(path, default_socket)?;
@@ -55,12 +54,17 @@ pub(crate) fn run(
             reload_error: None,
         };
         state.apply(configuration, None)?;
-        if let Some(path) = mesh_bootstrap {
-            let input = read_secret_file_bytes(path)?;
+        if let Some(binding) = crate::mesh_profile_store::startup(configuration)? {
+            let input = binding.device_input()?;
             let reply = state
                 .core
-                .start_nodus_from_deployment(input.expose_bytes())
-                .map_err(|error| core_error("mesh-bootstrap", error))?;
+                .start_nodus_from_deployment(
+                    input.expose_bytes(),
+                    &binding.name,
+                    binding.bind,
+                    binding.expected_public_key.as_deref(),
+                )
+                .map_err(|error| core_error("mesh-autostart", error))?;
             state.remember(&reply)?;
         }
         let credentials = ipc::credential_runtime()?;
@@ -148,6 +152,31 @@ pub(crate) fn run(
     outcome
 }
 
+fn binding_failure(
+    mut primary: CliError,
+    network: &str,
+    stopped: Result<Value, CliError>,
+) -> CliError {
+    let failure = stopped.err();
+    let detail = match &failure {
+        Some(error) => format!(
+            "补偿关闭未确认（{}，{}），请用 status 核对节点",
+            error.phase, error.name
+        ),
+        None => "已确认补偿关闭".to_owned(),
+    };
+    primary.core_params = Some(json!({
+        "network_id":network,"binding_phase":primary.phase,
+        "compensation":{"operation":"mesh_network_stop","confirmed":failure.is_none(),
+            "error":failure.as_ref().map(|e| JsonErrorEnvelope::from_cli_error(e).error)}
+    }));
+    primary.phase = "mesh-binding-save".into();
+    primary.recovery_hint = Some(format!(
+        "节点 {network} {detail}。{}",
+        primary.recovery_hint.as_deref().unwrap_or_default()
+    ));
+    primary
+}
 fn core_error(phase: &'static str, mut error: CliError) -> CliError {
     error.phase = phase.into();
     error
@@ -261,10 +290,26 @@ impl State<'_> {
                 return self.apply(&path, Some(expected_revision.unwrap_or(self.revision)));
             }
             Action::ConfigReload => return self.apply(&self.path.clone(), Some(self.revision)),
-            Action::MeshCreate { profile } => {
-                let input = read_secret_file_bytes(&profile)?;
-                let reply = self.core.start_nodus_from_deployment(input.expose_bytes()).map_err(|e| core_error("mesh-create", e))?;
+            Action::MeshStart { profile, name, bind } => {
+                let binding = crate::mesh_profile_store::select(profile.path(), &name, bind.as_deref())?;
+                let input = binding.input(&profile)?;
+                let reply = self.core.start_nodus_from_deployment(
+                    input.expose_bytes(),
+                    &binding.name,
+                    binding.bind,
+                    binding.expected_public_key.as_deref(),
+                ).map_err(|e| core_error("mesh-start", e))?;
                 self.remember(&reply)?;
+                if let Err(error) = crate::mesh_profile_store::save_binding(profile.path(), binding) {
+                    let network = reply["network_id"].as_str().ok_or_else(CliError::ipc_unconfirmed)?;
+                    let stopped = self.request(
+                        "mesh_network_stop", json!({"network_id":network}), "mesh-stop",
+                    );
+                    if stopped.is_ok() {
+                        self.networks.remove(network);
+                    }
+                    return Err(binding_failure(error, network, stopped));
+                }
                 reply
             }
             Action::MeshStatus { network_id } => {
@@ -276,7 +321,7 @@ impl State<'_> {
             Action::MeshPeer { network_id, public_key, endpoint, allow } => {
                 self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"peer_set","public_key":public_key,"endpoint":endpoint,"allow":allow}}), "mesh")?
             }
-            Action::MeshDown { network_id } => {
+            Action::MeshStop { network_id } => {
                 let reply = self.field("mesh_network_stop", json!({"network_id":network_id}), "mesh")?;
                 self.networks.remove(&network_id);
                 reply
@@ -439,4 +484,21 @@ impl Drop for Signals {
         }
         let _ = self.previous.thread_set_mask();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn binding_error_survives_failed_stop_and_ipc() {
+    let original = CliError::usage("绑定表超限");
+    let stop = CliError::deployment_failed("mesh-stop", "未关闭");
+    let result = binding_failure(original.clone(), "test-handle", Err(stop));
+    let roundtrip =
+        CliError::from_ipc(JsonErrorEnvelope::from_cli_error(&result).error);
+    assert_eq!(roundtrip.message, original.message);
+    assert_eq!(roundtrip.phase, "mesh-binding-save");
+    let params = roundtrip.core_params.as_ref().unwrap();
+    assert_eq!(params["network_id"], "test-handle");
+    assert_eq!(params["compensation"]["confirmed"], false);
+    assert_eq!(params["compensation"]["error"]["phase"], "mesh-stop");
+    assert_eq!(params["compensation"]["error"]["message"], "未关闭");
 }

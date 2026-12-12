@@ -107,62 +107,80 @@ def rollback(root):
     write(bad,'#!/bin/bash\nfor arg in "$@"; do if [[ $arg == run ]]; then touch '+str(marker)+'; exit 19; fi; done\nexec '+QUOTED_BIN+' "$@"\n')
     write(healthy,'#!/bin/bash\n# 可正常启动的升级候选；旧实现会用它启动无节点宿主并误报成功。\nexec '+QUOTED_BIN+' "$@"\n')
     def install(binary):return cmd('bash',str(script),'--binary',str(binary),check=False)
-    def cli(*args):return cmd('runuser','-u',user,'--','env','NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','--socket',str(base/'run/nodus.sock'),*args)
+    def cli(*args):return cmd('runuser','-u',user,'--','env','XDG_CONFIG_HOME='+str(base/'state'),'NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','--socket',str(base/'run/nodus.sock'),*args)
     try:
         first=install(old);assert first.returncode==0,(first.stdout,first.stderr)
         assert json.loads(cli('status').stdout)['data']['nodes']==[]
         print('fresh_install_without_node_profile_remains_allowed=PASS',flush=True)
-        identity=base/'state'/'review.yaml'
-        initialized=json.loads(cmd('runuser','-u',user,'--','env','NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','mesh','init','--name','review','--bind','127.0.0.1','--output',str(identity)).stdout)['data']
-        cli('mesh','create','--profile',str(identity))
-        before=identity.read_bytes()
-        legacy=base/'mesh-bootstrap.json'
-        legacy.write_text('{"legacy_deployment_fixture":true}\n');legacy.chmod(0o600)
-        legacy_identity=base/'state'/'review.identity-v1'
-        legacy_identity.write_bytes(b'preserve-legacy-identity');legacy_identity.chmod(0o600)
         installed_unit=base/unit
-        prior_unit=installed_unit.read_text()
-        # 当前运行实例拥有真实节点。只将磁盘单元改为旧启动依赖，模拟迁移前部署，
-        # 不让新Core读取旧格式。若安装器停服／重启或发布任何候选，下面的PID与资产断言会失败。
-        installed_unit.write_text('\n'.join(line+' --mesh-bootstrap '+str(legacy) if line.startswith('ExecStart=') else line for line in prior_unit.splitlines())+'\n')
-        protected=[base/'nodus',installed_unit,base/'config.yaml',identity,legacy,legacy_identity,
-                   base/'core'/'1.0.0'/core_name,base/'core'/'1.0.0'/'manifest.json']
-        original={str(p):sha(p) for p in protected};original_pid=pid(unit)
-        links={str(p):os.readlink(p) for p in [bin_link,link]}
+        original=base/'config.yaml'
+        configuration=base/'custom profile.yaml'
+        original.rename(configuration)
+        customized=installed_unit.read_text().replace('--config '+str(original),'"--config='+str(configuration)+'"')
+        installed_unit.write_text(customized)
+        cmd('systemctl','daemon-reload')
+        assert json.loads(cli('config','path','--service',unit).stdout)['data']['path']==str(configuration)
+        identity=base/'state'/'nodus'/'mesh-bindings.json'
+        def mesh(*args):return json.loads(cli('--config',str(configuration),'mesh',*args).stdout)['data']
+        initialized=mesh('init','--name','review','--bind','127.0.0.1')
+        assert initialized['profile']==str(configuration)
+        assert not mesh('autostart')['autostart']
+        assert mesh('autostart','--enabled','true')['autostart']
+        mesh('start','--name','review')
+        before=identity.read_bytes()
+        original_pid=pid(unit)
+        installed_unit=base/unit
+        assert '--mesh-bootstrap' not in installed_unit.read_text()
+        assert list(base.rglob('*.yaml'))==[configuration]
+        print('single_yaml_with_private_device_table=PASS',flush=True)
+        broken=json.loads(before)
+        broken[str(configuration)]['expected_public_key']='mismatch'
+        identity.write_text(json.dumps(broken))
         refused=install(healthy)
-        assert refused.returncode!=0 and '尚未完成迁移' in refused.stderr,(refused.stdout,refused.stderr)
-        assert '已启动并启用自启' not in refused.stdout and '正在恢复' not in refused.stderr
-        assert pid(unit)==original_pid and all(sha(Path(p))==value for p,value in original.items())
-        assert all(os.readlink(p)==value for p,value in links.items())
+        assert refused.returncode!=0 and '设备自启核验失败' in refused.stderr,refused.stderr
+        assert pid(unit)==original_pid and '正在恢复' not in refused.stderr
         assert json.loads(cli('status').stdout)['data']['nodes'][0]['static_nodus']['local_node_public_key']==initialized['public_key']
-        assert not [p for p in base.glob('.install.*') if p.is_dir()]
-        # 即使旧文件缺失，服务单元仍声明旧启动依赖时也必须先迁移，不能以文件不存在放行。
-        legacy.unlink()
-        refused=install(healthy)
-        assert refused.returncode!=0 and '尚未完成迁移' in refused.stderr
-        assert pid(unit)==original_pid
-        assert all(sha(Path(p))==value for p,value in original.items() if p!=str(legacy))
-        legacy.write_text('{"legacy_deployment_fixture":true}\n');legacy.chmod(0o600)
-        print('unmigrated_upgrade_rejected_before_stop_or_publication_and_preserves_assets=PASS',flush=True)
-        # 显式准备新格式配置后允许升级；保留旧配置与旧身份，验证真实Core恢复相同节点。
-        migrated=base/'mesh-profile.yaml'
-        shutil.copy2(identity,migrated)
-        os.chown(migrated,int(cmd('id','-u',user).stdout),int(cmd('id','-g',user).stdout))
-        migrated_hash=sha(migrated);legacy_hash=sha(legacy);legacy_key_hash=sha(legacy_identity)
+        identity.write_bytes(before)
+        print('invalid_device_record_preserves_active_node_before_stop=PASS',flush=True)
         # 写入用户注释，成功升级和失败回滚均不得用默认模板重新生成此配置。
-        configuration=base/'config.yaml'
         configuration.write_text('# user configuration sentinel\n'+configuration.read_text())
         config=sha(configuration)
         second=install(old);assert second.returncode==0,(second.stdout,second.stderr)
         assert sha(configuration)==config and identity.read_bytes()==before
+        assert installed_unit.read_text()==customized and not original.exists()
+        assert json.loads(cli('config','current').stdout)['data']['path']==str(configuration)
+        print('custom_service_path_preserved_across_upgrade=PASS',flush=True)
         nodes=json.loads(cli('status').stdout)['data']['nodes']
         assert len(nodes)==1 and nodes[0]['static_nodus']['local_node_public_key']==initialized['public_key']
         assert nodes[0]['static_nodus']['running'] is True
-        assert sha(migrated)==migrated_hash and sha(legacy)==legacy_hash and sha(legacy_identity)==legacy_key_hash
-        assert '--mesh-bootstrap '+str(migrated) in installed_unit.read_text()
-        assert str(legacy) not in installed_unit.read_text()
-        print('explicit_migration_restores_expected_node_and_preserves_old_assets=PASS',flush=True)
+        assert '--mesh-bootstrap' not in installed_unit.read_text()
+        print('device_table_autostart_restores_expected_node=PASS',flush=True)
         print('successful_update_preserves_existing_configuration_and_identity=PASS',flush=True)
+        dropin=link.parent/(unit+'.d')
+        override=dropin/'90-budget.conf'
+        line=next(s for s in customized.splitlines() if s.startswith('ExecStart='))
+        replacement='[Service]\nExecStart=\n'+line+'\n'
+        dropin.mkdir()
+        try:
+            override.write_text(replacement)
+            cmd('systemctl','daemon-reload')
+            active=pid(unit)
+            refused=cmd('bash',str(script),'--binary',str(healthy),'--memory-budget','128MiB',check=False)
+            assert refused.returncode!=0 and '启动行被覆盖' in refused.stderr,refused.stderr
+            assert pid(unit)==active and '正在恢复' not in refused.stderr
+            assert installed_unit.read_text()==customized and override.read_text()==replacement
+            assert sha(configuration)==config and identity.read_bytes()==before
+            assert json.loads(cli('status').stdout)['data']['root_memory_budget_bytes'] is None
+            print('dropin_budget_refused_before_stop=PASS',flush=True)
+        finally:
+            override.unlink(missing_ok=True)
+            dropin.rmdir()
+            cmd('systemctl','daemon-reload')
+        cmd('bash',str(script),'--binary',str(old),'--memory-budget','128MiB')
+        assert json.loads(cli('status').stdout)['data']['root_memory_budget_bytes']==134217728
+        assert json.loads(cli('config','current').stdout)['data']['path']==str(configuration)
+        assert sha(configuration)==config and identity.read_bytes()==before
+        print('custom_config_with_running_budget=PASS',flush=True)
         saved_configuration=base/'config.saved'
         configuration.rename(saved_configuration)
         try:
@@ -185,11 +203,12 @@ def rollback(root):
         assert sha(resources/core_name)!=original_core
         failed=install(candidate);assert failed.returncode!=0
         assert '已恢复发布前状态' in failed.stderr and '回滚未确认' not in failed.stderr
-        cli('status');assert identity.read_bytes()==before and sha(base/'config.yaml')==config
+        cli('status');assert identity.read_bytes()==before and sha(configuration)==config
         assert sha(installed_core)==original_core
         assert not [p for p in base.glob('.install.*') if p.is_dir()]
         print('healthy_old_instance_requires_and_passes_real_ipc_before_cleanup=PASS',flush=True)
         cmd('systemctl','stop',unit)
+        assert json.loads(cli('config','path','--service',unit).stdout)['data']['path']==str(configuration)
         failed=install(candidate);assert failed.returncode!=0
         assert '已恢复发布前状态' in failed.stderr
         assert cmd('systemctl','is-active',unit,check=False).stdout.strip()=='inactive'
@@ -208,7 +227,7 @@ def rollback(root):
         recovery=[p for p in base.glob('.install.*') if p.is_dir()];assert len(recovery)==1
         assert (recovery[0]/'previous-nodus').exists() and (recovery[0]/('previous-'+unit)).exists()
         assert sha(recovery[0]/'previous-nodus')==sha(old)
-        assert identity.read_bytes()==before and sha(base/'config.yaml')==config
+        assert identity.read_bytes()==before and sha(configuration)==config
         unreachable=cmd('runuser','-u',user,'--','env','NODUS_CORE_BINARY='+str(base/'core'/'1.0.0'/core_name),BIN,'--json','--timeout','1s','--socket',str(base/'run/nodus.sock'),'status',check=False)
         assert unreachable.returncode!=0
         print('old_exec_then_initialization_failure_keeps_recovery_and_never_reports_success=PASS',flush=True)

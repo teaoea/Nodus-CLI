@@ -8,7 +8,7 @@
 
 use crate::{
     budget::{BudgetSource, MemoryBudget, ResourceBudgetConfig},
-    control::{self, Action},
+    control::{self, Action, MeshSource},
     core_bridge::{
         ConfigCheckReport, ConfigKind, VersionReport, check_config_file, version_report,
     },
@@ -94,18 +94,21 @@ pub enum Command {
     Help(HelpTopic),
     /// `nodus version` 或 `nodus -V / --version`。
     Version,
-    /// `nodus config check <FILE> [--kind <main|mesh>]`。
+    /// `nodus config check [FILE] [--kind <main|mesh>]`。
     ConfigCheck {
         file: PathBuf,
         kind: ConfigKind,
     },
-    /// `nodus config summary <FILE> [--kind <main|mesh>]`。
+    /// `nodus config summary [FILE] [--kind <main|mesh>]`。
     ConfigSummary {
         file: PathBuf,
         kind: ConfigKind,
     },
     /// 显式初始化宿主管理的主配置。
     ConfigInit,
+    ConfigPath {
+        service: Option<String>,
+    },
     Deployment {
         name: String,
         args: Vec<String>,
@@ -120,27 +123,33 @@ pub enum Command {
         interval: Duration,
         duration: Option<Duration>,
     },
+    MeshAutostart {
+        enabled: Option<bool>,
+    },
+    MeshInspect {
+        profile: MeshSource,
+    },
     MeshInit {
         name: String,
         bind: String,
-        output: PathBuf,
+        profile: Option<PathBuf>,
     },
     /// 离线修改私有节点 YAML；不改变运行实例或连接授权。
     MeshRemoteSet {
-        profile: PathBuf,
+        profile: MeshSource,
         name: String,
         public_key: String,
         domain: String,
         port: u16,
     },
     MeshTunnelSet {
-        profile: PathBuf,
+        profile: MeshSource,
         name: String,
         hostname: String,
         token_file: PathBuf,
     },
     MeshTunnelFetch {
-        profile: PathBuf,
+        profile: MeshSource,
         name: String,
         hostname: String,
         account_id: String,
@@ -148,7 +157,7 @@ pub enum Command {
         api_token_file: PathBuf,
     },
     MeshTunnelDisable {
-        profile: PathBuf,
+        profile: MeshSource,
         name: String,
     },
     /// `nodus run` 前台运行用户态 Core 守护实例，退出前确认关闭。
@@ -156,7 +165,6 @@ pub enum Command {
         config: PathBuf,
         budget: Option<ResourceBudgetConfig>,
         log_dir: Option<PathBuf>,
-        mesh_bootstrap: Option<PathBuf>,
     },
     /// 连接已运行的本地守护实例。
     Control(Action),
@@ -214,10 +222,7 @@ impl OptionScope {
         match self {
             Self::Root => matches!(flag, "--config" | "--timeout" | "--memory-budget"),
             Self::OfflineConfig => matches!(flag, "--kind" | "--config" | "--memory-budget"),
-            Self::Run => matches!(
-                flag,
-                "--config" | "--memory-budget" | "--log-dir" | "--mesh-bootstrap"
-            ),
+            Self::Run => matches!(flag, "--config" | "--memory-budget" | "--log-dir"),
             Self::ControlAction(group, action) => control::takes_value(group, action, flag),
             Self::Deployment => crate::deployment::takes_value(flag),
             Self::ConfigAction | Self::ControlGroup(_) | Self::Other => false,
@@ -269,14 +274,14 @@ fn scan_options<'a>(
                 }
                 OptionScope::ControlGroup(group) if !is_forwarded_global(token) => {
                     scope = match token {
-                        "create" | "status" | "down" | "qr" if group == "mesh" => {
+                        "start" | "status" | "stop" | "qr" if group == "mesh" => {
                             OptionScope::ControlAction(
                                 group,
                                 match token {
-                                    "create" => "create",
+                                    "start" => "start",
                                     "status" => "status",
                                     "qr" => "qr",
-                                    _ => "down",
+                                    _ => "stop",
                                 },
                             )
                         }
@@ -586,6 +591,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
         ));
     };
 
+    if subcmd == "mesh"
+        && global.config.is_some()
+        && filtered_sub_args.iter().any(|arg| arg == "--profile")
+    {
+        return Err(CliError::usage("--config 与 --profile 不能同时指定"));
+    }
     let command = match subcmd.as_str() {
         "help" => parse_help_subcommand(&filtered_sub_args, None)?,
         "version" => parse_version_subcommand(&filtered_sub_args)?,
@@ -633,12 +644,36 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 )
             }) =>
         {
-            parse_mesh_profile_change(&filtered_sub_args)?
+            parse_mesh_profile_change(&filtered_sub_args, &global)?
         }
+
+        "mesh" if filtered_sub_args.first().is_some_and(|s| s == "autostart") => {
+            let enabled = match &filtered_sub_args[1..] {
+                [] => None,
+                [flag, value] if flag == "--enabled" => Some(
+                    value
+                        .parse()
+                        .map_err(|_| CliError::usage("--enabled 需要 true 或 false"))?,
+                ),
+                _ => return Err(CliError::usage("mesh autostart [--enabled true|false]")),
+            };
+            Command::MeshAutostart { enabled }
+        }
+        "mesh" if filtered_sub_args.first().is_some_and(|s| s == "inspect") => {
+            let profile = match &filtered_sub_args[1..] {
+                [] => MeshSource::resolve(None, global.config.as_deref())?,
+                [flag, path] if flag == "--profile" => {
+                    MeshSource::File(resolve_authorized_path(Path::new(path))?)
+                }
+                _ => return Err(CliError::usage("mesh inspect [--profile <YAML>]")),
+            };
+            Command::MeshInspect { profile }
+        }
+
         "mesh" if filtered_sub_args.first().is_some_and(|s| s == "init") => {
             let mut name = None;
             let mut bind = None;
-            let mut output = None;
+            let mut profile = None;
             let mut i = 1;
             while i < filtered_sub_args.len() {
                 let flag = &filtered_sub_args[i];
@@ -646,21 +681,21 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
                 match flag.as_str() {
                     "--name" if name.is_none() => name = Some(value),
                     "--bind" if bind.is_none() => bind = Some(value),
-                    "--output" if output.is_none() => {
-                        output = Some(resolve_authorized_path(Path::new(&value))?)
+                    "--profile" if profile.is_none() => {
+                        profile = Some(resolve_authorized_path(Path::new(&value))?)
                     }
                     _ => {
                         return Err(CliError::usage(
-                            "mesh init 仅接受唯一的 --name、--bind、--output",
+                            "mesh init 仅接受唯一的 --profile、--name、--bind",
                         ));
                     }
                 }
                 i += 1;
             }
             Command::MeshInit {
-                name: name.ok_or_else(|| CliError::usage("缺少 --name"))?,
-                bind: bind.ok_or_else(|| CliError::usage("缺少 --bind"))?,
-                output: output.ok_or_else(|| CliError::usage("缺少 --output"))?,
+                name: name.unwrap_or_else(|| "local".into()),
+                bind: bind.unwrap_or_else(|| "0.0.0.0".into()),
+                profile,
             }
         }
         "mesh" if filtered_sub_args.first().is_some_and(|s| s == "qr") => {
@@ -683,7 +718,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<ParsedInvocation, CliError> {
             }
         }
         "stop" | "status" | "mesh" | "logs" | "diag" => {
-            if let Some(action) = control::parse(subcmd, &filtered_sub_args)? {
+            if let Some(action) =
+                control::parse_with_config(subcmd, &filtered_sub_args, global.config.as_deref())?
+            {
                 Command::Control(action)
             } else {
                 return Err(CliError::usage("未知的 Mesh 部署控制命令"));
@@ -762,14 +799,14 @@ fn parse_version_subcommand(args: &[String]) -> Result<Command, CliError> {
 fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Command, CliError> {
     let Some(first) = args.first() else {
         return Err(CliError::usage(
-            "`nodus config` 缺少子命令（可用子命令：`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
+            "`nodus config` 缺少子命令（可用子命令：`path`、`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
         ));
     };
 
     let (action, start_idx, mut terminated) = if first == "--" {
         let Some(act) = args.get(1) else {
             return Err(CliError::usage(
-                "`nodus config` 缺少子命令（可用子命令：`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
+                "`nodus config` 缺少子命令（可用子命令：`path`、`init`、`check`、`summary`、`current`、`apply`、`reload`；使用 `nodus config --help` 查看帮助）",
             ));
         };
         (act.as_str(), 2usize, true)
@@ -782,6 +819,20 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
     }
 
     match action {
+        "path" => {
+            let service = match &args[start_idx..] {
+                [] => None,
+                [flag, unit] if flag == "--service" && global.config.is_none() => {
+                    Some(unit.clone())
+                }
+                _ => {
+                    return Err(CliError::usage(
+                        "config path [--service <UNIT>]，不能同时指定 --config 与 --service",
+                    ));
+                }
+            };
+            Ok(Command::ConfigPath { service })
+        }
         "check" | "summary" => {
             let mut file_arg: Option<PathBuf> = None;
             let mut kind = ConfigKind::Main;
@@ -863,6 +914,9 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
                         "全局 `--config` 与子命令位置参数指定了不同的配置文件路径，存在冲突",
                     ));
                 }
+                (None, None) if crate::config_home::installed() => {
+                    crate::config_home::default_path()?
+                }
                 (None, None) => {
                     return Err(CliError::usage(format!(
                         "`nodus config {action}` 缺少必填的 `<FILE>`（或 `--config <FILE>`）参数"
@@ -892,7 +946,7 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
             .map(Command::Control)
             .ok_or_else(|| CliError::usage("无效的控制配置命令")),
         other => Err(CliError::usage(format!(
-            "`nodus config` 未知子命令 `{other}`（可用子命令：`init`、`check`、`summary`）"
+            "`nodus config` 未知子命令 `{other}`（可用子命令：`path`、`init`、`check`、`summary`）"
         ))),
     }
 }
@@ -900,7 +954,6 @@ fn parse_config_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Co
 fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Command, CliError> {
     let mut config_path = global.config.clone();
     let mut log_dir: Option<PathBuf> = None;
-    let mut mesh_bootstrap: Option<PathBuf> = None;
     let mut terminated = false;
 
     let mut i = 0;
@@ -946,17 +999,6 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
                 log_dir = Some(resolve_authorized_path(Path::new(val))?);
                 i += 1;
             }
-            _ if token == "--mesh-bootstrap" || token.starts_with("--mesh-bootstrap=") => {
-                if mesh_bootstrap.is_some() {
-                    return Err(CliError::usage("只能指定一份 `--mesh-bootstrap`"));
-                }
-                let value = match token.strip_prefix("--mesh-bootstrap=") {
-                    Some(value) => value.to_owned(),
-                    None => next_flag_value(args, &mut i, "--mesh-bootstrap")?,
-                };
-                mesh_bootstrap = Some(resolve_authorized_path(Path::new(&value))?);
-                i += 1;
-            }
             other => {
                 return Err(CliError::usage(format!("`nodus run` 未知参数 `{other}`")));
             }
@@ -969,7 +1011,6 @@ fn parse_run_subcommand(global: &GlobalOptions, args: &[String]) -> Result<Comma
         config: config_path.map_or_else(crate::config_home::default_path, Ok)?,
         budget,
         log_dir,
-        mesh_bootstrap,
     })
 }
 
@@ -1231,8 +1272,46 @@ where
                 },
             )
         }
-        Command::MeshInit { name, bind, output } => {
-            let data = crate::mesh_profile_store::initialize(name, bind, output)?;
+        Command::MeshAutostart { enabled } => {
+            let config = inv
+                .global
+                .config
+                .clone()
+                .map_or_else(crate::config_home::default_path, Ok)?;
+            let data = crate::mesh_profile_store::autostart(&config, *enabled)?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
+        Command::MeshInspect { profile } => {
+            let data = crate::mesh_profile_store::inspect(profile)?;
+            write_control_result(
+                stdout,
+                json_mode,
+                quiet,
+                crate::ipc::Outcome {
+                    revision: None,
+                    data,
+                },
+            )
+        }
+        Command::MeshInit {
+            name,
+            bind,
+            profile,
+        } => {
+            let data = crate::mesh_profile_store::initialize(
+                name,
+                bind,
+                profile.as_deref(),
+                inv.global.config.as_deref(),
+            )?;
             write_control_result(
                 stdout,
                 json_mode,
@@ -1276,6 +1355,24 @@ where
                 render_config_summary_human,
             )
         }
+        Command::ConfigPath { service } => {
+            let path = match service {
+                Some(unit) => crate::config_home::service_config(unit)?,
+                None => inv
+                    .global
+                    .config
+                    .clone()
+                    .map_or_else(crate::config_home::default_path, Ok)?,
+            };
+            write_success(
+                stdout,
+                json_mode,
+                quiet,
+                None,
+                &serde_json::json!({"path":path}),
+                |_, _| format!("{}\n", path.display()),
+            )
+        }
         Command::ConfigInit => {
             let initialized = crate::config_home::initialize(inv.global.config.as_deref())?;
             write_success(stdout, json_mode, quiet, None, &initialized, |result, _| {
@@ -1294,7 +1391,6 @@ where
             config,
             budget,
             log_dir,
-            mesh_bootstrap,
         } => {
             if let Some(dir) = log_dir {
                 verify_private_directory(dir)?;
@@ -1305,7 +1401,6 @@ where
                     inv.global.socket.is_none(),
                     config,
                     *budget,
-                    mesh_bootstrap.as_deref(),
                 )?;
                 write_control_result(stdout, json_mode, quiet, result)
             }
@@ -1316,6 +1411,16 @@ where
                 action,
                 inv.global.timeout,
             )?;
+            // 安装器在确认升级前核对运行实例，不能只依赖候选配置校验。
+            if let (Action::Status, Some(budget)) = (action, inv.global.memory_budget)
+                && result.data["root_memory_budget_bytes"].as_u64()
+                    != Some(budget.memory.bytes_u64())
+            {
+                return Err(CliError::deployment_failed(
+                    "status-budget",
+                    "运行实例的内存预算与请求不一致",
+                ));
+            }
             write_control_result(stdout, json_mode, quiet, result)
         }
     }
@@ -1469,21 +1574,24 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                nodus [全局选项] <子命令> [子命令选项] [参数]\n\
              \n\
              当前可用子命令:\n\
-               config check <FILE> [--kind <main|mesh>]\n\
+               config check [FILE] [--kind <main|mesh>]\n\
                                  [离线] 严格校验配置文件语法与语义，定位行列号与错误码\n\
-               config summary <FILE> [--kind <main|mesh>]\n\
+               config summary [FILE] [--kind <main|mesh>]\n\
                                  [离线] 输出无凭据只读配置摘要（节点数、规则数、监听端口、DNS 等）\n\
-               run [--config <FILE>] [--memory-budget <SIZE>] [--mesh-bootstrap <FILE>] 启动用户态实例\n\
+               run [--config <FILE>] [--memory-budget <SIZE>] 启动用户态实例\n\
                status | stop     [本地 IPC] 查看状态或停止实例\n\
+               config path [--service <UNIT>] 查看服务下次启动使用的主配置路径\n\
                config init       [离线] 创建默认主配置，保留现有文件\n\
                config current | reload | apply <FILE> [本地 IPC] 管理活动配置\n\
-               mesh init --name <NAME> --bind <IP> --output <YAML> [离线] 创建独立 Nodus 身份配置\n\
-               mesh remote-set --profile <YAML> --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   离线配置远程 WSS 节点\n\
-               mesh tunnel-set --profile <YAML> --name <NAME> --hostname <HOST> --token-file <FILE>   离线配置本地内建 Tunnel\n\
-               mesh tunnel-fetch --profile <YAML> --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core 自动获取并保存 Tunnel Token\n\
-               mesh tunnel-disable --profile <YAML> --name <NAME>   离线移除本地 Tunnel 配置\n\
-               mesh create --profile <YAML> [本地 IPC] 启动节点；返回当前运行句柄\n\
-               mesh status | down --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
+               mesh autostart [--enabled true|false] [离线] 查询或设置设备自启，下次启动服务生效\n\
+               mesh inspect [--profile <YAML>] [离线] 查看节点稳定标识与连接信息，不输出私钥\n\
+               mesh init [--profile <YAML>] [--name <local>] [--bind <0.0.0.0>] [离线] 为服务主配置初始化私有身份，或创建指定的独立配置\n\
+               mesh remote-set [--profile <YAML>] --name <NAME> --public-key <KEY> --domain <HOST> [--port <443>]   离线配置远程 WSS 节点\n\
+               mesh tunnel-set [--profile <YAML>] --name <NAME> --hostname <HOST> --token-file <FILE>   离线配置本地内建 Tunnel\n\
+               mesh tunnel-fetch [--profile <YAML>] --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core 自动获取并保存 Tunnel Token\n\
+               mesh tunnel-disable [--profile <YAML>] --name <NAME>   离线移除本地 Tunnel 配置\n\
+               mesh start [--profile <YAML>] [--name <NAME>] [--bind <IP>] [本地 IPC] 启动节点；返回当前运行句柄\n\
+               mesh status | stop --network <HANDLE> [本地 IPC] 查询或停用节点；保留配置\n\
                mesh handshake --network <HANDLE> --public-key <KEY> [本地 IPC] 提交 Core 握手；完成状态另查\n\
                mesh peer --network <HANDLE> --public-key <KEY> [--endpoint <IP:PORT>] --allow <true|false> 显式授权\n\
                tailnet install/status/up/down/start/stop/uninstall --instance <ID> 官方节点部署\n\
@@ -1498,7 +1606,7 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
              全局选项:\n\
                --config <FILE>           指定配置文件路径（适用于离线 config check/summary 及守护启动）\n\
                --socket <PATH>           指定本地控制 Unix Domain Socket 路径（适用于在线 IPC 命令；显式无效时直接报错）\n\
-               --memory-budget <SIZE>    显式设置 Core 根内存预算（如 64M、256M；默认不设上限，启动与离线校验均可选）\n\
+               --memory-budget <SIZE>    显式设置 Core 根内存预算（如 64M、256M；默认不设上限，启动与离线校验可选，status 时核对运行值）\n\
                --timeout <DURATION>      本地 IPC 控制请求超时（默认 10s，支持 ms/s/m）\n\
                --json                    以稳定机器可读 UTF-8 JSON 格式输出结果或错误\n\
                -q, --quiet               仅输出必要结果或错误（与 --verbose 互斥）\n\
@@ -1521,12 +1629,15 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
         }
         HelpTopic::Config => {
             "用法:\n\
+               nodus config path [--service <UNIT>]\n\
                nodus [--config <FILE>] config init\n\
-               nodus config check <FILE> [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
+               nodus config check [FILE] [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
                nodus config current | reload | apply <FILE> [--expected-revision <N>]\n\
-               nodus config summary <FILE> [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
+               nodus config summary [FILE] [--kind <main|mesh>] [--memory-budget <SIZE>] [--json]\n\
              \n\
              说明:\n\
+               path     安装版读取 systemd 生效的 ExecStart --config；当前实例实际路径用 config current 查看。\n\
+               check/summary  安装版省略文件时采用服务路径；其他环境须提供文件。\n\
                check    [离线] 调用 Core 严格解析并校验配置；失败返回退出码 3 及精确字段、行列号与 Core 六位错误码。\n\
                summary  [离线] 调用 Core 校验配置并输出只读无凭据摘要（路由模式、端口、节点数、规则数、DNS 状态）。\n"
         }
@@ -1534,7 +1645,7 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
 }
 
 /// 配置编辑参数只定位文件及节点；协议语义由 Core 的同一 YAML 校验入口裁决。
-fn parse_mesh_profile_change(args: &[String]) -> Result<Command, CliError> {
+fn parse_mesh_profile_change(args: &[String], global: &GlobalOptions) -> Result<Command, CliError> {
     let action = args[0].as_str();
     let allowed: &[&str] = match action {
         "remote-set" => &["--profile", "--name", "--public-key", "--domain", "--port"],
@@ -1560,12 +1671,18 @@ fn parse_mesh_profile_change(args: &[String]) -> Result<Command, CliError> {
         values.insert(flag.as_str(), value);
         i += 1;
     }
+    let profile = MeshSource::resolve(
+        values
+            .remove("--profile")
+            .map(|p| resolve_authorized_path(Path::new(&p)))
+            .transpose()?,
+        global.config.as_deref(),
+    )?;
     let mut required = |flag: &str| {
         values
             .remove(flag)
             .ok_or_else(|| CliError::usage(format!("缺少 {flag}")))
     };
-    let profile = resolve_authorized_path(Path::new(&required("--profile")?))?;
     let name = required("--name")?;
     Ok(match action {
         "remote-set" => {

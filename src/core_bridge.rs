@@ -145,7 +145,11 @@ pub fn check_config_file(
         }
         ConfigKind::Mesh => {
             // 同一个已核验的私有文件对象交付 Core，避免路径复读与秘密配置权限绕过。
-            let bytes = crate::security::read_secret_file_bytes(&resolved)?;
+            let bytes = if crate::config_home::default_path().is_ok_and(|path| path == resolved) {
+                crate::mesh_profile_store::load_binding(&resolved)?.device_input()?
+            } else {
+                crate::security::read_secret_file_bytes(&resolved)?
+            };
             let yaml = std::str::from_utf8(bytes.expose_bytes())
                 .map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
             let data = config_call(

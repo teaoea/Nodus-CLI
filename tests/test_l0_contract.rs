@@ -438,7 +438,8 @@ fn mesh_profile_config_verifies_opened_file() {
         serde_json::from_str(&stdout).expect("valid mesh config summary json");
     assert!(ok_env.ok);
     assert_eq!(ok_env.data["kind"], "mesh");
-    assert_eq!(ok_env.data["mesh_summary"]["local"], 1);
+    assert_eq!(ok_env.data["mesh_summary"]["managed"], 1);
+    assert!(ok_env.data["mesh_summary"].get("local").is_none());
     assert_eq!(ok_env.data["mesh_summary"]["nodus"], 1);
 
     // 3. 拒绝符号链接配置文件（打开前后严格拒绝符号链接与非普通文件）
@@ -734,7 +735,12 @@ fn mesh_core_excludes_general_host_operations_and_preserves_the_node() {
     )
     .unwrap();
     let created = core
-        .start_nodus_from_deployment(generated["profile_yaml"].as_str().unwrap().as_bytes())
+        .start_nodus_from_deployment(
+            generated["profile_yaml"].as_str().unwrap().as_bytes(),
+            "core-scope",
+            "127.0.0.1".parse().unwrap(),
+            None,
+        )
         .unwrap();
     if let Some(serde_json::Value::String(text)) = generated.get_mut("profile_yaml") {
         use zeroize::Zeroize;

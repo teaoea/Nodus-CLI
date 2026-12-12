@@ -33,6 +33,7 @@ budget_args=()
 if [[ -n $budget ]]; then budget_args=(--memory-budget "$budget"); fi
 budget_unit=
 if [[ -n $budget ]]; then budget_unit=" --memory-budget $budget"; fi
+[[ -x /usr/bin/busctl ]] || fail "需要 systemd 的 /usr/bin/busctl 查询服务启动参数"
 command -v systemctl >/dev/null || fail '目标系统没有 systemctl'
 [[ -d /run/systemd/system ]] || fail '系统级 systemd 未运行'
 
@@ -61,8 +62,6 @@ fi
 
 root=/usr/local/etc/nodus
 exe="$root/nodus"
-config="$root/config.yaml"
-mesh_bootstrap="$root/mesh-profile.yaml"
 unit="$root/nodus.service"
 bin_link=/usr/local/bin/nodus
 unit_link=/etc/systemd/system/nodus.service
@@ -97,13 +96,6 @@ for installed in "$exe" "$unit"; do
 done
 if [[ -e $exe || -e $unit || -L $bin_link || -L $unit_link ]]; then
     [[ -f $exe && -f $unit && -L $unit_link && -L $bin_link ]] || fail '既有安装不完整，请先核对受管路径'
-    # 旧启动依赖不能静默变成空宿主；只识别迁移前置条件，不读取或转换旧格式。
-    # 在账号／数据目录调整、候选暂存、停服及替换之前拒绝，保留活动节点与原资产。
-    if [[ ! -e $mesh_bootstrap && ! -L $mesh_bootstrap ]] &&
-        { [[ -e "$root/mesh-bootstrap.json" || -L "$root/mesh-bootstrap.json" ]] ||
-          grep -Eq '^[[:space:]]*ExecStart=.*[[:space:]]--mesh-bootstrap([[:space:]]|=)' "$unit"; }; then
-        fail "已有节点尚未完成迁移：请先显式准备当前格式的 $mesh_bootstrap（nodus 所有，0600 或 0400），核对身份与授权后再升级；原服务、安装文件、配置和身份保持，不自动转换旧配置或生成新身份"
-    fi
 fi
 if ! id "$service_user" >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$root/state" --no-create-home --shell /usr/sbin/nologin "$service_user"
@@ -127,6 +119,16 @@ install -m 0644 -o root -g root -- "$core_source/LICENSE" "$core_source/manifest
 
 runuser -u "$service_user" -- env NODUS_CORE_BINARY="$stage/core/1.0.0/$core_name" "$stage/nodus" version --json >/dev/null ||
     fail '二进制无法在当前 Linux 主机运行'
+if [[ -f $unit ]]; then
+    # 读取已合并覆盖项的生效参数，拒绝按尚未重载的旧单元预检。
+    [[ $(systemctl show nodus.service -p NeedDaemonReload --value) == no ]] ||
+        fail '服务文件尚未重载，请先执行 systemctl daemon-reload'
+    config=$(runuser -u "$service_user" -- "$stage/nodus" config path --service nodus.service) ||
+        fail '无法确定现有服务的配置路径，未停服'
+    [[ $config == /* ]] || fail '服务配置路径必须是绝对路径'
+else
+    config="$root/config.yaml"
+fi
 if [[ ! -e $config && ! -L $config ]]; then
     # 已安装实例丢失配置时不以默认模板静默重新初始化。
     [[ ! -e $exe && ! -e $unit ]] || fail '已有安装的配置缺失，请恢复原配置后重试；不会重新初始化'
@@ -138,16 +140,25 @@ fi
 [[ ! -L $config && -f $config && $(stat -c '%u:%a:%h' -- "$config") == "$uid:600:1" ]] ||
     fail "$config 必须是 nodus 所有、0600 权限且没有硬链接的普通文件"
 runuser -u "$service_user" -- env NODUS_CORE_BINARY="$stage/core/1.0.0/$core_name" "$stage/nodus" --config "$config" "${budget_args[@]}" config check >/dev/null
-mesh_args=
-if [[ -e $mesh_bootstrap || -L $mesh_bootstrap ]]; then
-    [[ ! -L $mesh_bootstrap && -f $mesh_bootstrap ]] ||
-        fail "$mesh_bootstrap 必须是普通文件"
-    case "$(stat -c '%u:%a:%h' -- "$mesh_bootstrap")" in
-        "$uid:600:1"|"$uid:400:1") ;;
-        *) fail "$mesh_bootstrap 必须由 nodus 所有，权限为 0600 或 0400，且没有硬链接" ;;
-    esac
-    mesh_args=" --mesh-bootstrap $mesh_bootstrap"
-fi
+# 暂存程序和服务使用同一设备表，停服前核验启用自启的身份。
+runuser -u "$service_user" -- env XDG_CONFIG_HOME="$root/state" NODUS_CORE_BINARY="$stage/core/1.0.0/$core_name" \
+    "$stage/nodus" --config "$config" mesh autostart >/dev/null ||
+    fail '设备自启核验失败，原服务保持运行'
+if [[ -f $unit ]]; then
+    # 用户可直接修改服务或添加覆盖项。升级时只按显式请求修改预算。
+    cp -p -- "$unit" "$stage/nodus.service"
+    if [[ -n $budget ]]; then
+        # 覆盖文件可重置基础启动行。无法确定修改会生效时保留原实例。
+        unit_text=$(systemctl cat --no-pager nodus.service) || fail '无法核对服务启动行'
+        [[ $(grep -Ec '^[[:space:]]*ExecStart[[:space:]]*=' <<<"$unit_text") == 1 ]] ||
+            fail '服务启动行被覆盖，请直接在有效启动行设置预算'
+        [[ $(grep -c '^ExecStart=' "$unit") == 1 ]] &&
+            ! grep -Eq '^ExecStart=.*\\$' "$unit" ||
+            fail '自定义服务启动行无法安全更新预算，请直接编辑服务'
+        # 只替换生成器写入的预算位置，不改动引号内的配置路径。
+        sed -E -i '/^ExecStart=/ { s/ --memory-budget [0-9]+[A-Za-z]*$//; s/ --memory-budget [0-9]+[A-Za-z]* (--log-dir [^[:space:]]+)$/ \1/; s/$/ --memory-budget '"$budget"'/; }' "$stage/nodus.service"
+    fi
+else
 cat > "$stage/nodus.service" <<UNIT
 [Unit]
 Description=Nodus Mesh node deployment service
@@ -159,8 +170,9 @@ User=nodus
 Group=$group
 WorkingDirectory=$root
 Environment=HOME=$root/state
+Environment=XDG_CONFIG_HOME=$root/state
 Environment=NODUS_CORE_BINARY=$root/core/1.0.0/$core_name
-ExecStart=$exe --socket $root/run/nodus.sock run --config $config$budget_unit --log-dir $root/logs$mesh_args
+ExecStart=$exe --socket $root/run/nodus.sock run --config $config$budget_unit --log-dir $root/logs
 ExecReload=/bin/kill -HUP \$MAINPID
 UMask=0077
 NoNewPrivileges=true
@@ -169,6 +181,7 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
+fi
 chmod 0644 "$stage/nodus.service"
 
 # 保存完整上一版和服务状态，发布后只有通过本地就绪检查才提交升级。
@@ -300,6 +313,10 @@ fi
 if wait_ready; then
     systemctl is-enabled --quiet nodus.service || fail '服务未启用自启'
     systemctl is-active --quiet nodus.service || fail '服务未运行'
+    if [[ -n $budget ]]; then
+        timeout 5s runuser -u "$service_user" -- "$exe" --timeout 2s --socket "$root/run/nodus.sock" "${budget_args[@]}" status >/dev/null ||
+            fail '运行实例未确认请求的内存预算'
+    fi
     deployment_committed=true
     printf 'nodus.service 已启动并启用自启\n配置：%s\n命令：%s\n' "$config" "$bin_link"
     if [[ -n $join_config ]]; then

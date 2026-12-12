@@ -25,7 +25,7 @@ use std::{
 };
 
 // 当前配置文件节点与独立日志控制契约；旧客户端／守护进程在发送操作前拒绝，不设兼容分支。
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 7;
 // 请求只有控制字段与一个文件路径。响应覆盖 Core 的常规 256 KiB 回执及协议元数据。
 const REQUEST_BYTES: usize = 8 * 1024;
 const REPLY_BYTES: usize = 512 * 1024;

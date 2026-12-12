@@ -17,7 +17,7 @@ pub(crate) fn installed() -> bool {
 
 pub(crate) fn default_path() -> Result<PathBuf, CliError> {
     if installed() {
-        return Ok(Path::new(INSTALL_DIRECTORY).join("config.yaml"));
+        return service_config("nodus.service");
     }
     let directory = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -30,6 +30,109 @@ pub(crate) fn default_path() -> Result<PathBuf, CliError> {
         })
         .ok_or_else(|| CliError::usage("无法定位用户配置目录，请指定 --config"))?;
     resolve_authorized_path(&directory.join("nodus").join("config.yaml"))
+}
+
+/// 读取 systemd 已合并覆盖文件的启动参数，不自行解释单元文本或执行其中的命令。
+pub(crate) fn service_config(unit: &str) -> Result<PathBuf, CliError> {
+    if !unit.ends_with(".service")
+        || unit.starts_with('-')
+        || !unit
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(&c))
+    {
+        return Err(CliError::usage("需要有效的 systemd 服务名"));
+    }
+    let object = systemd(&[
+        "call",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "LoadUnit",
+        "s",
+        unit,
+    ])?;
+    let path = object["data"][0].as_str().ok_or_else(service_error)?;
+    let reply = systemd(&[
+        "get-property",
+        "org.freedesktop.systemd1",
+        path,
+        "org.freedesktop.systemd1.Service",
+        "ExecStart",
+    ])?;
+    exec_config(&reply["data"])
+}
+
+fn service_error() -> CliError {
+    CliError::deployment_failed(
+        "service-config",
+        "无法确定 systemd 服务的 --config，请检查服务启动参数和 busctl，或显式指定 --config",
+    )
+}
+
+fn systemd(args: &[&str]) -> Result<serde_json::Value, CliError> {
+    let output = std::process::Command::new("/usr/bin/busctl")
+        .env_clear()
+        .args(["--system", "--timeout=5s", "--json=short"])
+        .args(args)
+        .output()
+        .map_err(|_| service_error())?;
+    if !output.status.success() {
+        return Err(service_error());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| service_error())
+}
+
+fn exec_config(entries: &serde_json::Value) -> Result<PathBuf, CliError> {
+    let [entry] = entries.as_array().ok_or_else(service_error)?.as_slice() else {
+        return Err(service_error());
+    };
+    let mut args = entry[1]
+        .as_array()
+        .ok_or_else(service_error)?
+        .iter()
+        .skip(1);
+    let mut config = None;
+    while let Some(arg) = args.next() {
+        let arg = arg.as_str().ok_or_else(service_error)?;
+        let value = if arg == "--config" {
+            args.next()
+                .and_then(|v| v.as_str())
+                .ok_or_else(service_error)?
+        } else if let Some(path) = arg.strip_prefix("--config=") {
+            path
+        } else {
+            continue;
+        };
+        // 未展开的环境引用或相对路径不能按调用 CLI 时的环境猜测。
+        if config.is_some() || !Path::new(value).is_absolute() || value.contains('$') {
+            return Err(service_error());
+        }
+        config = Some(resolve_authorized_path(Path::new(value))?);
+    }
+    config.ok_or_else(service_error)
+}
+
+#[cfg(test)]
+#[test]
+fn service_uses_single_absolute_config_argument() {
+    use serde_json::json;
+    for args in [
+        json!(["nodus", "run", "--config", "/srv/a b/live.yaml"]),
+        json!(["nodus", "--config=/srv/a b/live.yaml", "run"]),
+    ] {
+        assert_eq!(
+            exec_config(&json!([["/bin/nodus", args]])).unwrap(),
+            Path::new("/srv/a b/live.yaml")
+        );
+    }
+    for args in [
+        json!(["nodus", "run"]),
+        json!(["nodus", "run", "--config", "relative"]),
+        json!(["nodus", "run", "--config=/a", "--config=/b"]),
+        json!(["nodus", "run", "--config=/srv/$PROFILE"]),
+    ] {
+        assert!(exec_config(&json!([["/bin/nodus", args]])).is_err());
+    }
 }
 
 #[derive(Serialize)]
@@ -82,12 +185,21 @@ pub(crate) fn initialize(explicit: Option<&Path>) -> Result<Initialized, CliErro
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(TEMPLATE.as_bytes())?;
         file.sync_all()?;
-        fs::hard_link(&stage, &path)
+        use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+        renameat2(
+            AT_FDCWD,
+            &stage,
+            AT_FDCWD,
+            &path,
+            RenameFlags::RENAME_NOREPLACE,
+        )
+        .map_err(io::Error::from)
     })();
-    let cleanup = fs::remove_file(&stage);
+    if published.is_err() {
+        fs::remove_file(&stage).map_err(config_io)?;
+    }
     match published {
         Ok(()) => {
-            cleanup.map_err(config_io)?;
             fs::File::open(parent)
                 .and_then(|directory| directory.sync_all())
                 .map_err(config_io)?;
@@ -97,7 +209,6 @@ pub(crate) fn initialize(explicit: Option<&Path>) -> Result<Initialized, CliErro
             })
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            cleanup.map_err(config_io)?;
             if existing()? {
                 Ok(Initialized {
                     path,

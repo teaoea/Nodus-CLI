@@ -25,6 +25,38 @@ impl MeshLogChannel {
     }
 }
 
+/// 显式文件和设备表即使路径相同也代表不同操作，控制请求必须保留来源。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshSource {
+    File(PathBuf),
+    Device(PathBuf),
+}
+
+impl MeshSource {
+    pub(crate) fn resolve(
+        profile: Option<PathBuf>,
+        config: Option<&std::path::Path>,
+    ) -> Result<Self, CliError> {
+        match profile {
+            Some(path) => Ok(Self::File(path)),
+            None => Ok(Self::Device(
+                config.map_or_else(crate::config_home::default_path, |path| Ok(path.to_owned()))?,
+            )),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Device(path) | Self::File(path) => path,
+        }
+    }
+
+    pub(crate) fn device(&self) -> bool {
+        matches!(self, Self::Device(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -36,8 +68,10 @@ pub enum Action {
         expected_revision: Option<u64>,
     },
     ConfigReload,
-    MeshCreate {
-        profile: PathBuf,
+    MeshStart {
+        profile: MeshSource,
+        name: String,
+        bind: Option<String>,
     },
     MeshHandshake {
         network_id: String,
@@ -52,7 +86,7 @@ pub enum Action {
     MeshStatus {
         network_id: String,
     },
-    MeshDown {
+    MeshStop {
         network_id: String,
     },
     LogsStatus,
@@ -75,8 +109,8 @@ impl Action {
             Self::Stop
                 | Self::ConfigApply { .. }
                 | Self::ConfigReload
-                | Self::MeshCreate { .. }
-                | Self::MeshDown { .. }
+                | Self::MeshStart { .. }
+                | Self::MeshStop { .. }
                 | Self::MeshPeer { .. }
                 | Self::MeshHandshake { .. }
                 | Self::LogsConfigure { .. }
@@ -93,7 +127,7 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
             | ("mesh", "qr", "--input" | "--output")
             | (
                 "mesh",
-                "status" | "down" | "peer" | "handshake",
+                "status" | "stop" | "peer" | "handshake",
                 "--network"
             )
             | (
@@ -117,8 +151,8 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
                     | "--api-token-file"
             )
             | ("mesh", "tunnel-disable", "--profile" | "--name")
-            | ("mesh", "create", "--profile")
-            | ("mesh", "init", "--name" | "--bind" | "--output")
+            | ("mesh", "start", "--profile" | "--name" | "--bind")
+            | ("mesh", "init", "--name" | "--bind" | "--profile")
             | ("mesh", "peer", "--public-key" | "--endpoint" | "--allow")
             | ("mesh", "handshake", "--public-key")
             | (
@@ -131,6 +165,14 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
 }
 
 pub(crate) fn parse(command: &str, args: &[String]) -> Result<Option<Action>, CliError> {
+    parse_with_config(command, args, None)
+}
+
+pub(crate) fn parse_with_config(
+    command: &str,
+    args: &[String],
+    config: Option<&std::path::Path>,
+) -> Result<Option<Action>, CliError> {
     let mut parser = Arguments {
         args,
         options: true,
@@ -148,14 +190,38 @@ pub(crate) fn parse(command: &str, args: &[String]) -> Result<Option<Action>, Cl
             ))?,
             expected_revision: parser.number("--expected-revision")?,
         },
-        ("mesh", Some("create")) => Action::MeshCreate {
-            profile: crate::security::resolve_authorized_path(&PathBuf::from(
-                parser
-                    .flag("--profile")?
-                    .ok_or_else(|| CliError::usage("缺少 --profile"))?,
-            ))?,
-        },
-        ("mesh", Some(action @ ("status" | "down" | "peer" | "handshake"))) => {
+        ("mesh", Some("start")) => {
+            let (mut profile, mut name, mut bind) = (None, None, None);
+            loop {
+                if profile.is_none()
+                    && let Some(value) = parser.flag("--profile")?
+                {
+                    profile = Some(crate::security::resolve_authorized_path(
+                        std::path::Path::new(value),
+                    )?);
+                    continue;
+                }
+                if name.is_none()
+                    && let Some(value) = parser.flag("--name")?
+                {
+                    name = Some(value.to_owned());
+                    continue;
+                }
+                if bind.is_none()
+                    && let Some(value) = parser.flag("--bind")?
+                {
+                    bind = Some(value.to_owned());
+                    continue;
+                }
+                break;
+            }
+            Action::MeshStart {
+                profile: MeshSource::resolve(profile, config)?,
+                name: name.unwrap_or_else(|| "local".into()),
+                bind,
+            }
+        }
+        ("mesh", Some(action @ ("status" | "stop" | "peer" | "handshake"))) => {
             let network_id = parser
                 .flag("--network")?
                 .ok_or_else(|| CliError::usage("缺少 --network（使用 Core 返回的当前运行句柄）"))?
@@ -169,7 +235,7 @@ pub(crate) fn parse(command: &str, args: &[String]) -> Result<Option<Action>, Cl
                         .to_owned(),
                 },
                 "status" => Action::MeshStatus { network_id },
-                "down" => Action::MeshDown { network_id },
+                "stop" => Action::MeshStop { network_id },
                 _ => Action::MeshPeer {
                     network_id,
                     public_key: parser

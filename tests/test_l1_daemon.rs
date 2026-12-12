@@ -37,7 +37,9 @@ impl Fixture {
             std::env::var_os("NODUS_TEST_CLI")
                 .unwrap_or_else(|| env!("CARGO_BIN_EXE_nodus").into()),
         );
-        cmd.args(["--json", "--timeout=1s"])
+        cmd.env("HOME", &self.dir)
+            .env("XDG_CONFIG_HOME", self.dir.join("device"))
+            .args(["--json", "--timeout=1s"])
             .arg("--socket")
             .arg(self.dir.join("c.sock"));
         cmd
@@ -121,6 +123,9 @@ fn daemon_applies_revisions_and_confirms_close_after_socket_removal() {
     let mut fixture = Fixture::new();
     envelope(&fixture.call(&["status"]), 4);
     let initial = fixture.start("tun: {enable: false}\nrules:\n  - final,direct\n");
+    envelope(&fixture.call(&["--memory-budget", "64MiB", "status"]), 0);
+    let mismatch = envelope(&fixture.call(&["--memory-budget", "128MiB", "status"]), 1);
+    assert_eq!(mismatch["error"]["phase"], "status-budget");
     let revision = initial["revision"].as_u64().unwrap();
     assert_eq!(initial["data"]["state"], "running");
     assert_eq!(
@@ -225,6 +230,12 @@ fn restart_reclaims_only_the_recorded_socket() {
 fn explicit_config_init_preserves_existing_file() {
     let fixture = Fixture::new();
     let config = fixture.dir.join("installed.yaml");
+    let path = envelope(
+        &fixture.call(&["--config", config.to_str().unwrap(), "config", "path"]),
+        0,
+    );
+    assert_eq!(path["data"]["path"], config.to_str().unwrap());
+    assert!(!config.exists());
     let init = || {
         fixture
             .command()
@@ -271,14 +282,27 @@ fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
             "scope",
             "--bind",
             "127.0.0.1",
-            "--output",
+            "--profile",
             profile.to_str().unwrap(),
         ]),
         0,
     );
     let created = envelope(
-        &fixture.call(&["mesh", "create", "--profile", profile.to_str().unwrap()]),
+        &fixture.call(&[
+            "mesh",
+            "start",
+            "--name",
+            "scope",
+            "--profile",
+            profile.to_str().unwrap(),
+        ]),
         0,
+    );
+    assert!(
+        fixture
+            .dir
+            .join("device/nodus/mesh-bindings.json")
+            .is_file()
     );
     let handle = created["data"]["network_id"].as_str().unwrap();
     for section in ["system-proxy", "lan-share", "tun"] {
@@ -325,7 +349,14 @@ fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
     assert!(!fixture.dir.join("c.sock").exists());
     fixture.start_with_state(include_str!("../src/default_config.yaml"), true);
     let restarted = envelope(
-        &fixture.call(&["mesh", "create", "--profile", profile.to_str().unwrap()]),
+        &fixture.call(&[
+            "mesh",
+            "start",
+            "--name",
+            "scope",
+            "--profile",
+            profile.to_str().unwrap(),
+        ]),
         0,
     );
     let handle = restarted["data"]["network_id"].as_str().unwrap();
@@ -336,4 +367,29 @@ fn mesh_host_rejects_proxy_and_tun_configuration_without_changing_instance() {
     );
     envelope(&fixture.call(&["stop"]), 0);
     assert!(fixture.child.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+fn v5_hello_rejects_mutation_before_request() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let fixture = Fixture::new();
+    let path = fixture.dir.join("c.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let hello = br#"{"version":5,"instance":"legacy"}"#;
+        stream
+            .write_all(&(hello.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(hello).unwrap();
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    });
+    let error = envelope(&fixture.call(&["mesh", "stop", "--network", "probe"]), 7);
+    assert_eq!(error["error"]["name"], "ProtocolIncompatible");
+    server.join().unwrap();
 }

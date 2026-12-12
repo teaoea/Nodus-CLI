@@ -55,7 +55,7 @@ sudo bash install-nodus.sh --join-config /private/join.json --qr-output /private
 | `aarch64`／`arm64`，ARM64 服务器 | [nodus-cli-1.0.0-linux-arm64-gnu.tar.gz](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/nodus-cli-1.0.0-linux-arm64-gnu.tar.gz) |
 | SHA-256 校验文件 | [SHA256SUMS](https://github.com/teaoea/Nodus-CLI/releases/download/v1.0.0/SHA256SUMS) |
 
-系统安装需要 GNU/glibc Linux、运行中的 systemd 和管理权限，适用于具备这些条件的 Debian／Ubuntu 等服务器。准备 `curl`、`tar`、`sha256sum` 及系统管理工具。Alpine／musl、macOS 和 Windows 不使用这些 Linux 发布包。
+系统安装需要 GNU/glibc Linux、运行中的 systemd 和管理权限，适用于具备这些条件的 Debian／Ubuntu 等服务器。准备 `curl`、`tar`、`sha256sum`、systemd 的 `/usr/bin/busctl`（支持 JSON 输出）及系统管理工具。Alpine／musl、macOS 和 Windows 不使用这些 Linux 发布包。
 
 ### 2. 下载、校验并安装
 
@@ -121,12 +121,24 @@ sudo journalctl -u nodus.service -n 100 --no-pager
 
 ### 查看和修改配置
 
+首次安装时，安装器把 `/usr/local/etc/nodus/config.yaml` 写入 `nodus.service` 的 `ExecStart --config`。以后以 systemd 加载的启动参数为准。运行以下命令可分别查看服务下次启动的配置路径、当前实例正在使用的配置以及服务配置的校验结果。
+
 ```bash
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock config current --json
-sudoedit /usr/local/etc/nodus/config.yaml
-sudo -u nodus nodus config check /usr/local/etc/nodus/config.yaml --json
-sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock config reload --json
+sudo -u nodus nodus config path
+sudo -u nodus nodus config current --json
+sudo -u nodus nodus config check --json
 ```
+
+若需换路径，先准备好由服务账号拥有的 `0600` 主配置。直接编辑服务文件，或通过 `sudo systemctl edit nodus.service` 覆盖启动行。覆盖时先写空的 `ExecStart=`，再复制原启动行并仅修改 `--config` 后的绝对路径。保留已有的 Socket、日志和预算参数。保存后执行以下命令。
+
+```bash
+sudo systemctl daemon-reload
+sudo -u nodus nodus config path
+sudo -u nodus nodus config check
+sudo -u nodus nodus mesh autostart
+```
+
+设备表按配置的绝对路径查找身份。新路径不会自动继承旧路径的设备或自启设置。确认配置和设备选择后，执行 `sudo systemctl restart nodus.service` 切换启动路径。升级时安装器沿用服务设置。只修改当前配置的内容时，可用 `sudo -u nodus nodus config reload` 热更新。
 
 `config check` 只校验文件，`config reload` 才提交运行态更新。校验或提交被拒绝时保留原有效配置。Mesh 宿主配置必须关闭本地系统代理、LAN 共享入口及系统 TUN 接管；安装生成的默认配置已关闭这些开关。
 
@@ -136,44 +148,47 @@ sudo -u nodus nodus --socket /usr/local/etc/nodus/run/nodus.sock config reload -
 sudo bash tools/install.sh --memory-budget 256MiB
 ```
 
-重新安装会更新服务参数并重启，保留既有配置和身份。该参数限制 Core 登记的预算，不等于进程 RSS 上限。
+若覆盖文件重置了 `ExecStart`，安装器会在停服前拒绝显式预算。请在覆盖文件的有效启动行设置 `--memory-budget 128MiB`，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl restart nodus.service`，再用 `sudo nodus --memory-budget 128MiB status` 核对。直接使用基础单元时，安装器会保留配置和身份，重启后核对显式预算，核对失败则尝试回滚。该参数限制 Core 登记的预算，不等于进程 RSS 上限。
 
 ## 使用 Nodus Mesh
 
 ### 创建及启动独立 Nodus 节点
 
-在运行用户所有的 `0700` 目录内生成私有 YAML，名称和监听 IP 必填：
+安装版默认使用 `nodus.service` 选择的主配置。以下命令以服务账号运行。默认节点名称为 `local`，监听 IP 为 `0.0.0.0`。
 
 ```bash
-nodus mesh init --name nas --bind 0.0.0.0 --output /private/path/nas.yaml --json
-nodus --socket /private/path/nodus.sock mesh create --profile /private/path/nas.yaml --json
-nodus --socket /private/path/nodus.sock mesh status --network <Core返回的network_id> --json
+sudo -u nodus nodus mesh init
+sudo -u nodus nodus mesh start
+sudo -u nodus nodus mesh autostart --enabled true
+sudo -u nodus nodus mesh autostart
 ```
 
-身份由 Core 生成，CLI 只写 `0600` 文件并返回公开身份；不覆盖已有文件，不把私钥放入参数或输出。YAML 使用当前 Core 的 `nodus: [type: local / remote]` 结构，name 必填且不得重复；远端公开身份必须在配置中固定，再显式授权。创建成功只表示本机监听建立，连接和业务通信以 Core 实际结果为准。
+`mesh init` 离线初始化设备身份，保留已有主配置，成功返回 `running: false`。重复初始化会被拒绝。`mesh start` 需要守护进程就绪，成功表示 Core 已启动节点并保存设备选择。对端连接和授权需要另行核对。
+
+**自启由设备表管理**，初始化时默认关闭。设置自启只影响下次服务启动。执行 `mesh autostart --enabled false` 关闭自启，执行 `mesh stop` 停止本次运行。两者都保留身份。
 
 ```bash
-nodus --socket /private/path/nodus.sock mesh peer --network <HANDLE> --public-key <公开封装> --endpoint 203.0.113.10:50000 --allow true --json
-nodus --socket /private/path/nodus.sock mesh down --network <HANDLE> --json
+sudo -u nodus nodus mesh status --network '<本次启动的 network_id>' --json
+sudo -u nodus nodus mesh stop --network '<本次启动的 network_id>'
 ```
 
-`down` 等待 Core 释放节点，保留原 YAML 和身份，可再次 create。`network_id` 是 Core 返回的当前实例句柄，不是设备名称，不在配置中持久化。守护进程启动时可用 `run --mesh-bootstrap /private/path/nas.yaml` 加载同一私有配置；不再使用旧目录登记 JSON、`--state-dir` 或 `--purge-identity`。删除私密配置由用户明确执行。
+设备表包含私钥及可能存在的 Tunnel 凭据，权限为 `0600`，备份时请按密钥保护。仅在需要独立共享配置时显式指定 `--profile`，共享配置不会自动加入服务自启。
 
 ### 域名与 Cloudflare Tunnel
 
-CLI 可直接编辑同一私有节点 YAML，远程域名节点使用 `remote-set`，NAS 的本地节点使用 `tunnel-set`，不需要 cloudflared：
+CLI 默认编辑设备表中的私有节点记录，远程域名节点使用 `remote-set`，NAS 的本地节点使用 `tunnel-set`，不需要 cloudflared：
 
 ```sh
-nodus mesh tunnel-set --profile /private/path/nas.yaml --name nas --hostname nas.example.com --token-file /private/path/tunnel-token --json
-nodus mesh remote-set --profile /private/path/client.yaml --name nas --public-key '<NAS公开身份>' --domain nas.example.com --json
+sudo -u nodus nodus mesh tunnel-set --name local --hostname nas.example.com --token-file /private/path/tunnel-token --json
+sudo -u nodus nodus mesh remote-set --name nas --public-key '<NAS公开身份>' --domain nas.example.com --json
 ```
 
-文件与凭据仅限当前用户私有访问；编辑保留身份并经 Core 完整校验，返回 applied:false，需显式加载并授权连接。保存规范化 YAML 排版，不保留注释。Cloudflare 账号、Tunnel 与 DNS 需预先配置。命令与失败语义见 [CLI 契约第5节](CLI.md#5-域名节点与内建-cloudflare-tunnel-配置)。`src/mesh_profile_store.rs` 负责私有节点配置生成、受约束编辑与原子发布，协议解析与校验复用 Core 私有管道。
+文件与凭据仅限当前用户私有访问；编辑保留身份并经 Core 完整校验，返回 applied:false，需显式加载并授权连接。显式指定独立 YAML 时会规范化排版，不保留注释。Cloudflare 账号、Tunnel 与 DNS 需预先配置。命令与失败语义见 [CLI 契约第5节](CLI.md#5-域名节点与内建-cloudflare-tunnel-配置)。`src/mesh_profile_store.rs` 负责私有节点配置生成、受约束编辑与原子发布，协议解析与校验复用 Core 私有管道。
 
 首次提供私有 Cloudflare API 授权后，也可让 Core 自动获取并由 CLI 保存 Tunnel Token：
 
 ```sh
-nodus mesh tunnel-fetch --profile /private/path/nas.yaml --name nas --hostname nas.example.com --account-id '<账号ID>' --tunnel-id '<Tunnel UUID>' --api-token-file /private/path/cloudflare-api-token --json
+sudo -u nodus nodus mesh tunnel-fetch --name local --hostname nas.example.com --account-id '<账号ID>' --tunnel-id '<Tunnel UUID>' --api-token-file /private/path/cloudflare-api-token --json
 ```
 
 Core统一完成官方API调用、凭据归属和候选配置准备；App也可调用同一Core接口。CLI只负责私有文件操作，不保存API Token到节点YAML。普通启动复用已保存的Tunnel Token。详见[命令契约](CLI.md#core-自动获取并保存-tunnel-token)。
@@ -240,7 +255,7 @@ Core 通道故障、请求超时或响应损坏后，操作可能返回退出码
 
 在线安装和更新均运行 `sudo bash install-nodus.sh`，自动选择最新稳定版。手动下载用户可下载新版本的完整发布包、校验并解压，再执行其中的 `tools/install.sh`。脚本成对更新 CLI 与 Core，保留配置和节点身份；就绪失败时尝试恢复上一版及原服务状态。
 
-从旧 Nodus 部署升级时，若仍有 `mesh-bootstrap.json` 或既有服务声明了 `--mesh-bootstrap`，却没有当前格式的 `/usr/local/etc/nodus/mesh-profile.yaml`，安装器会在停服和替换文件之前拒绝升级，并提示先完成显式迁移。请先核对新配置中的身份与授权，将新格式 YAML 以 `nodus` 所有、`0600` 或 `0400` 权限准备到该路径；旧配置和身份可继续保留。安装器不转换旧 JSON、不生成替代身份，也不会将原节点缺失当作成功升级。首次安装没有节点配置时仍允许启动空宿主。
+安装器在停服前核验主配置和设备表中启用自启的节点。身份不符时停止升级并保留原进程。没有设备记录时允许启动空宿主。当前版本不读取或转换历史自启文件，也不兼容旧设备表格式。CLI 与守护进程需配套升级。
 
 手动下载用户可在保留的解包目录执行卸载：
 
@@ -264,8 +279,8 @@ sudo bash uninstall-nodus.sh
 | --- | --- |
 | CLI | `/usr/local/etc/nodus/nodus`，入口为 `/usr/local/bin/nodus` |
 | 配套 Core | `/usr/local/etc/nodus/core/1.0.0/` |
-| 主配置 | `/usr/local/etc/nodus/config.yaml` |
-| 自动入网部署 | `/usr/local/etc/nodus/mesh-profile.yaml` |
+| 主配置 | 由服务的 `--config` 指定，首次安装为 `/usr/local/etc/nodus/config.yaml` |
+| 设备表（身份与自启状态） | `/usr/local/etc/nodus/state/nodus/mesh-bindings.json` |
 | systemd 服务 | `/usr/local/etc/nodus/nodus.service`，服务名为 `nodus.service` |
 | 控制 Socket | `/usr/local/etc/nodus/run/nodus.sock` |
 | 身份及状态 | `/usr/local/etc/nodus/state/` |

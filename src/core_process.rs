@@ -316,8 +316,12 @@ impl CoreProcess {
     }
     pub fn call(&mut self, mut request: Value) -> Result<Value, CliError> {
         match &self.state {
-            SessionState::Faulted(error) => return Err(error.clone()),
+            SessionState::Faulted(error) => {
+                wipe(&mut request);
+                return Err(error.clone());
+            }
             SessionState::Closed => {
+                wipe(&mut request);
                 return Err(CliError::deployment_failed(
                     "core-request",
                     "Core 会话已经关闭",
@@ -325,9 +329,9 @@ impl CoreProcess {
             }
             SessionState::Running => {}
         }
-        let bytes =
-            Zeroizing::new(serde_json::to_vec(&request).map_err(|_| failure("core-encode"))?);
+        let encoded = serde_json::to_vec(&request);
         wipe(&mut request);
+        let bytes = Zeroizing::new(encoded.map_err(|_| failure("core-encode"))?);
         if bytes.len() > LIMIT {
             return Err(CliError::usage("Core 请求超过协议容量"));
         }
@@ -401,10 +405,32 @@ impl CoreProcess {
     pub fn request(&mut self, request: &Value) -> Result<Value, CliError> {
         self.call(json!({"op":"request","request":request}))
     }
-    pub fn start_nodus_from_deployment(&mut self, bytes: &[u8]) -> Result<Value, CliError> {
+    pub fn start_nodus_from_deployment(
+        &mut self,
+        bytes: &[u8],
+        local_name: &str,
+        bind: std::net::IpAddr,
+        expected: Option<&str>,
+    ) -> Result<Value, CliError> {
         let text =
             std::str::from_utf8(bytes).map_err(|_| CliError::usage("节点配置必须为 UTF-8 YAML"))?;
-        self.call(json!({"op":"bootstrap","profile_yaml":text}))
+        // 用同一次读取的 YAML 解析本机名称和启动，避免同步更新使两步选择不同身份。
+        let mut prepared = self.call(
+            json!({"op":"prepare_profile","request":{"profile_yaml":text,"local_name":local_name}}),
+        )?;
+        let selected = prepared["local_public_key"].as_str().map(str::to_owned);
+        wipe(&mut prepared);
+        let local_public_key = selected
+            .ok_or_else(|| CliError::protocol_incompatible("mesh-start", "Core 未返回本机公钥"))?;
+        if expected.is_some_and(|key| key != local_public_key) {
+            return Err(CliError::deployment_failed(
+                "mesh-identity",
+                "自启节点公钥与预期不符",
+            ));
+        }
+        self.call(
+            json!({"op":"bootstrap","profile_yaml":text,"local_public_key":local_public_key,"bind":bind}),
+        )
     }
     pub fn close(&mut self) -> Result<(), CliError> {
         match &self.state {
@@ -434,8 +460,8 @@ impl Drop for CoreProcess {
         }
     }
 }
-pub fn once(request: Value) -> Result<Value, CliError> {
-    let mut core = CoreProcess::spawn()?;
+pub fn once(mut request: Value) -> Result<Value, CliError> {
+    let mut core = CoreProcess::spawn().inspect_err(|_| wipe(&mut request))?;
     let result = core.call(request);
     let closed = if result.is_ok() { core.close() } else { Ok(()) };
     match result {

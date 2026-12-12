@@ -8,20 +8,15 @@
   "protocol_version": 1,
   "files": {
     "nodus-core-linux-x86_64-gnu": {
-      "sha256": "4809a9d5fc968b0fe70e8799b0891c3e506e80aef5f7507d4c9c95aa99e98310",
-      "size": 13320640,
+      "sha256": "ab3fde70f894c196849985ad1e281f53df12f92774b78454f96c87b82a6f6eee",
+      "size": 14742008,
       "target": "x86_64-unknown-linux-gnu",
-      "source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
+      "source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
-      "verification": {
-        "elf_architecture": "passed build.py target validation",
-        "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28 per GNU build target",
-        "runtime": "not run for this build"
-      },
+      "verification": "Linux aarch64 宿主转译执行 stdio、配置校验、启动、停止、重新启动与端口释放。构建目标 x86_64-unknown-linux-gnu。最低 glibc 版本未单独实机认证。",
       "third_party_components": [
         "adler2@2.0.1",
         "aead@0.5.2",
@@ -235,23 +230,33 @@
         "zerovec-derive@0.11.6",
         "zerovec@0.11.8",
         "zmij@1.0.23"
-      ]
+      ],
+      "runtime_build": {
+        "architecture": "x86_64",
+        "build_profile": "release",
+        "capabilities": [
+          "mesh-node"
+        ],
+        "core_abi_version": 0,
+        "core_build_id": "949186083979825cb304ec5ccffd60565aebc75a5d568e5b42755b7a4555432a",
+        "core_capability_bits": 0,
+        "core_source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+        "core_source_dirty": true,
+        "core_version": "1.0.0-dev",
+        "protocol_version": 1,
+        "target_triple": "x86_64-unknown-linux-gnu"
+      }
     },
     "nodus-core-linux-arm64-gnu": {
-      "sha256": "0022d55fe4a17d7fbcacd8a523831050241d583343cedd1b99fd6d33a8d3ba40",
-      "size": 12044832,
+      "sha256": "421cc6e235325b14d2fb3410eb70fd7720cc2a93524dcef2b258a5d51b55e054",
+      "size": 13224296,
       "target": "aarch64-unknown-linux-gnu",
-      "source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
+      "source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
-      "verification": {
-        "elf_architecture": "passed build.py target validation",
-        "sha256": "passed",
-        "glibc_symbol_strings": "maximum 2.28 per GNU build target",
-        "runtime": "Debian13 arm64: 26 CLI regressions and isolated fixed-origin HTTPS fetch/save acceptance passed"
-      },
+      "verification": "Linux aarch64 宿主原生执行 stdio、配置校验、启动、停止、重新启动与端口释放。构建目标 aarch64-unknown-linux-gnu。最低 glibc 版本未单独实机认证。",
       "third_party_components": [
         "adler2@2.0.1",
         "aead@0.5.2",
@@ -468,21 +473,21 @@
       "runtime_build": {
         "architecture": "aarch64",
         "build_profile": "release",
-        "core_abi_version": 0,
-        "core_build_id": "3e2e3be20f0dc77e375bfa21df5d01fcaa00b2f7da6027ece3453f329614747c",
-        "core_capability_bits": 0,
-        "core_source_commit": "04218e69f1492507a14b3a25b088d11c605cec25",
-        "core_source_dirty": true,
-        "core_version": "1.0.0-dev",
-        "target_triple": "aarch64-unknown-linux-gnu",
         "capabilities": [
           "mesh-node"
         ],
-        "protocol_version": 1
+        "core_abi_version": 0,
+        "core_build_id": "f762d22805f95968c62895c86f38742692255416cf50a31cf7b2438651777821",
+        "core_capability_bits": 0,
+        "core_source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+        "core_source_dirty": true,
+        "core_version": "1.0.0-dev",
+        "protocol_version": 1,
+        "target_triple": "aarch64-unknown-linux-gnu"
       }
     },
     "LICENSE": {
-      "sha256": "40334cf1113d61993a5a188bfa2525178718e77ad44226ed06cc123dec87dcb2"
+      "sha256": "2a3557fd9bdd88d8eebebd69580688f0686b23dad0157fe21c9bc9b97c5ed3d9"
     }
   },
   "third_party": {

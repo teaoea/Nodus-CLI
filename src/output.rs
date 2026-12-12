@@ -291,6 +291,8 @@ impl CliError {
         };
         let phase = match body.phase.as_str() {
             "config-apply" => "config-apply",
+            "mesh-binding-save" => "mesh-binding-save",
+            "mesh-identity" => "mesh-identity",
             "daemon-close" => "daemon-close",
             "ipc-generation" => "ipc-generation",
             "diag-export" => "diag-export",

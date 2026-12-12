@@ -11,10 +11,10 @@
 | `run`、`daemon` | 持有单个 Core 的 Mesh 节点宿主 |
 | `status`、`stop` | 查询宿主或等待其关闭完成 |
 | `config current/apply/reload` | 查询或更新宿主主配置，失败保留旧代次 |
-| `mesh create/status/down` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
+| `mesh start/status/stop` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
 | `logs status`、`diag export <FILE>` | Core 日志状态和私有脱敏宿主诊断 |
 
-已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v5 客户端和守护进程必须配套升级。
+已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v7 客户端和守护进程必须配套升级。v5 或 v6 与 v7 混用时，在发送控制请求前返回 `ProtocolIncompatible`（退出 7）。
 
 ## 1. 全局约定
 
@@ -27,7 +27,7 @@ nodus [全局选项] <子命令> [子命令选项] [参数]
 | 选项 | L0 行为 | 默认值或来源 |
 | --- | --- | --- |
 | `--config <FILE>` | 可在命令前指定。离线 `config check/summary` 也可用位置参数，`run` 也接受命令名后的 `--config`。全局路径与位置参数或 `run` 内的路径冲突时退出 `2`。 | 调用方提供 |
-| `--memory-budget <SIZE>` | 启动与离线 `config check/summary` 均可选；默认不设置 Core 内存上限。有效值交给 Core 根预算池。支持字节整数及 `B`、`K/KB/KiB`、`M/MB/MiB`、`G/GB/GiB`，带 K、M、G 的单位按 1024 进位。非法值退出 `2`。 | 调用方提供 |
+| `--memory-budget <SIZE>` | 在 `status` 前指定时核对运行实例的字节数，未设限或不匹配时退出 1，阶段为 `status-budget`。启动与离线 `config check/summary` 均可选；默认不设置 Core 内存上限。有效值交给 Core 根预算池。支持字节整数及 `B`、`K/KB/KiB`、`M/MB/MiB`、`G/GB/GiB`，带 K、M、G 的单位按 1024 进位。非法值退出 `2`。 | 调用方提供 |
 | `--socket <PATH>` | 接受并校验显式路径。系统安装默认使用 `/usr/local/etc/nodus/run/nodus.sock`。 | 路径解析规则为 root 使用 `/run/nodus/nodus.sock`，非 root 使用 `$XDG_RUNTIME_DIR/nodus/nodus.sock`。非 root 未设置该变量或留空时需显式传路径。 |
 | `--timeout <DURATION>` | 在命令前接受并校验正整数时长，支持 `ms`、`s`、`m`，无后缀按秒处理。用于本地 IPC 的连接与收发截止时间。 | `10s` |
 | `--json` | 输出机器可读结果。可在参数终止符 `--` 之前的全局或子命令位置传入（含与顶层 `-h`／`--help` 或 `-V`／`--version` 任意顺序连用）。 | 关闭 |
@@ -96,7 +96,7 @@ Mesh 部署输入不受支持时返回结构化 `Unsupported`（退出码 `7`）
 #### `nodus run`（L1 前台守护）
 
 ```text
-nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-dir <DIR>] [--mesh-bootstrap <FILE>]
+nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-dir <DIR>]
 ```
 
 `run` 与 `daemon` 等价。守护进程用主 YAML 及可选根内存预算创建 Core；未指定预算时不设上限。宿主只部署 Mesh，主配置必须关闭 `system-proxy`、`lan-share` 和 `tun`。启动及热更新拒绝启用这些能力的配置，拒绝热更新时保留旧配置和节点。未指定主配置时读取默认路径。
@@ -105,7 +105,7 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 
 协调服务要求预授权注册时，在私有 Mesh 启动部署文件中加入 Core 契约的 `registration` 对象。CLI 在启动时将文件交付 Core，并通过 `mesh status` 呈现注册或目录错误。登记密钥保存在该私有文件中。
 
-`--mesh-bootstrap <FILE>` 在宿主启动时加载一份当前独立 Nodus YAML。文件由运行用户所有、权限为 0600，包含唯一 local 身份和 remote 公开身份；CLI 原样通过私有管道交付 Core 校验及启动，不接受旧目录登记 JSON。加载失败启动失败，配置保持只读；不创建节点授权。Core 返回当前运行句柄，后续节点操作使用该句柄。
+宿主应用主配置后，按该配置的绝对路径查询私有设备表。仅启动启用自启的节点，启动前由 Core 校验名称和预期公钥，失败则启动失败。未启用自启或尚无设备时只启动宿主。
 
 ---
 
@@ -113,11 +113,16 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 
 | 命令 | 模式／阶段 | 说明 |
 | --- | --- | --- |
-| `nodus config check <FILE> [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 使用对应类型的离线校验入口，返回实际结果 |
-| `nodus config summary <FILE> [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 通过同一校验后返回该类型的只读摘要 |
+| `nodus config path [--service UNIT]` | 本机查询 | 查看下次启动的配置路径，不启动服务。指定 UNIT 时查询该服务，不能同时指定全局 `--config` |
+| `nodus config check [FILE] [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 使用对应类型的离线校验入口，返回实际结果 |
+| `nodus config summary [FILE] [--kind <main\|mesh>]` | `[离线][L0 已实现]` | 通过同一校验后返回该类型的只读摘要 |
 | `nodus config apply <FILE> [--expected-revision <N>]` | `[IPC][L1]` | 原子发布新配置；若修订不匹配或校验失败，保留当前运行快照且不断开旧连接 |
 | `nodus config reload` | `[IPC][L1]` | 重读当前活动配置路径并原子发布 |
 | `nodus config current` | `[IPC][L1]` | 查看当前生效配置路径、修订代次、生效时间与摘要 |
+
+安装版显式路径优先。省略路径时，`config init/check/summary`、`run` 及默认 Mesh 操作使用 systemd 已加载的 `nodus.service` 启动参数，包括覆盖项。首次安装的路径为 `/usr/local/etc/nodus/config.yaml`。通过 `/usr/bin/busctl` 读取结构化参数，要求单条 ExecStart、唯一的 `--config /绝对路径` 或 `--config=/绝对路径`，不解析 shell 或环境变量。用户修改后先执行 `systemctl daemon-reload`，重启后运行实例才切换。服务停止时仍可查询。非安装版的 check 和 summary 仍需显式文件。
+
+`config path` 成功退出 0，普通 stdout 仅输出路径，JSON 输出 `data.path`。无法确定服务路径时退出 1（`service-config`），不回退到初始路径。用户输入参数冲突退出 2。当前运行态以 `config current` 为准。热更新不会改写 systemd 单元。设备表按配置路径隔离，改路径不会自动复制旧设备身份。
 
 离线命令可用 `nodus --config <FILE> config check` 或 `nodus --config <FILE> config summary` 代替位置参数。两种方式同时提供时须指向同一规范化路径。两条命令均接受 `--memory-budget <SIZE>`，位置和重复规则见第 1.1 节。
 
@@ -136,20 +141,22 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 
 | 命令 | 模式 | 成功条件 |
 | --- | --- | --- |
-| `mesh init --name NAME --bind IP --output YAML` | 离线 | Core 生成并校验配置，CLI 以0600发布到运行用户私有目录；不覆盖文件；JSON只含profile路径、name、公钥和running=false |
-| `mesh remote-set --profile YAML --name NAME --public-key KEY --domain HOST [--port PORT]` | 离线 | 在同一 YAML 新增或替换同名 remote 节点；固定 WSS，默认端口443；拒绝覆盖 local；完整 Core 校验通过后原子保存 |
-| `mesh tunnel-fetch --profile YAML --name NAME --hostname HOST --account-id ID --tunnel-id UUID --api-token-file FILE` | 单次联网准备及本地保存 | Core 调用官方 API 获取并核验 Token，准备完整私有候选；CLI 原子保存，不应用运行态 |
-| `mesh tunnel-set --profile YAML --name NAME --hostname HOST --token-file FILE` | 离线 | 为已有同名 local 节点配置内建 Cloudflare Tunnel；凭据从当前用户所有的私有文件读取；完整校验后原子保存 |
-| `mesh tunnel-disable --profile YAML --name NAME` | 离线 | 移除指定 local 的 cloudflare_tunnel；保留身份、监听及其他节点 |
-| `mesh create --profile YAML` | IPC变更 | 读取用户所有的0600 YAML，Core确认本机节点启动；data为Core启动回执 |
+| `mesh init [--profile YAML] [--name NAME] [--bind IP]` | 离线 | 默认将 Core 生成的身份保存到设备表。显式指定 --profile 时始终按独立文件处理，初始化、查看、编辑和启动均无需查询服务路径。以 0600 发布，已有文件一律拒绝覆盖，即使路径等于主配置也不会创建设备身份。回执含 profile、name、public_key 和 running=false |
+| `mesh inspect [--profile YAML]` | 离线 | 查看公开节点信息，不输出私钥 |
+| `mesh autostart [--enabled true\|false]` | 离线 | 查询或设置主配置对应设备的自启状态。下次服务启动生效 |
+| `mesh remote-set [--profile YAML] --name NAME --public-key KEY --domain HOST [--port PORT]` | 离线 | 在同一 YAML 按公钥身份追加或更新本机的候选节点；固定 WSS，默认端口443；保留托管节点私钥；完整 Core 校验通过后原子保存 |
+| `mesh tunnel-fetch [--profile YAML] --name NAME --hostname HOST --account-id ID --tunnel-id UUID --api-token-file FILE` | 单次联网准备及本地保存 | Core 调用官方 API 获取并核验 Token，准备完整私有候选；CLI 原子保存，不应用运行态 |
+| `mesh tunnel-set [--profile YAML] --name NAME --hostname HOST --token-file FILE` | 离线 | 为本设备绑定且名称一致的节点配置内建 Cloudflare Tunnel；凭据从当前用户所有的私有文件读取；完整校验后原子保存 |
+| `mesh tunnel-disable [--profile YAML] --name NAME` | 离线 | 移除指定 local 的 cloudflare_tunnel；保留身份、监听及其他节点 |
+| `mesh start [--profile YAML] [--name NAME] [--bind IP]` | IPC变更 | 读取设备表或显式指定的私有文件，Core 按名称选择公钥并确认节点启动；data为Core启动回执 |
 | `mesh status --network HANDLE` | IPC查询 | 返回当前节点真实状态；公开身份位于data.static_nodus.local_node_public_key |
 | `mesh peer --network HANDLE --public-key KEY [--endpoint IP:PORT] --allow true\|false` | IPC变更 | 委派Core peer_set，仅操作配置已固定的远端；所有参数按表中顺序；不隐式授予管理、转发、出口或中继权限 |
 | `mesh handshake --network HANDLE --public-key KEY` | IPC变更 | 只提交Core握手；认证完成另查状态，不以请求成功冒充连通 |
-| `mesh down --network HANDLE` | IPC变更 | Core确认节点关闭及资源释放；不删除配置或身份 |
+| `mesh stop --network HANDLE` | IPC变更 | Core确认节点关闭及资源释放；不删除配置或身份 |
 
-`--name`与`--bind`无默认值，配置解析及名称校验由Core负责。输出文件存在、目录权限不符、生成失败均不覆盖旧文件。发布后同步失败可能返回UnconfirmedOutcome，须检查原目标，不自动重试生成身份。HANDLE是Core本次启动返回的network_id，不是共享网络名称或可跨实例使用的身份。
+`mesh init` 的名称默认 local、监听 IP 默认 0.0.0.0；其他要求必填的命令保持各自语义，配置解析及名称校验由Core负责。输出文件存在、目录权限不符、生成失败均不覆盖旧文件。发布后同步失败可能返回UnconfirmedOutcome，须检查原目标，不自动重试生成身份。HANDLE是Core本次启动返回的network_id，不是共享网络名称或可跨实例使用的身份。
 
-旧`mesh create --network`、`--state-dir`、`--purge-identity`及目录登记JSON已移除，不提供兼容层。初始化不代表连接成功，节点连接授权不等于管理员授权。主配置修订与节点生命周期分别管理。
+旧`mesh start --network`、`--state-dir`、`--purge-identity`及目录登记JSON已移除，不提供兼容层。初始化不代表连接成功，节点连接授权不等于管理员授权。主配置修订与节点生命周期分别管理。
 
 ---
 
@@ -181,13 +188,13 @@ nodus --socket /private/path/nodus.sock run --config /private/path/config.yaml -
 另一个终端查询同一实例：
 
 ```bash
-nodus mesh init --name lab --bind 0.0.0.0 --output /private/path/lab.yaml --json
-nodus --socket /private/path/nodus.sock mesh create --profile /private/path/lab.yaml --json
+nodus mesh init --name lab --bind 0.0.0.0 --profile /private/path/lab.yaml --json
+nodus --socket /private/path/nodus.sock mesh start --name lab --profile /private/path/lab.yaml --json
 nodus --socket /private/path/nodus.sock mesh status --network <Core返回的HANDLE> --json
 nodus --socket /private/path/nodus.sock stop --json
 ```
 
-`create` 建立本机监听；实际连接须固定双方公开身份并显式授权，查询实际状态。
+`start` 建立本机监听；实际连接须固定双方公开身份并显式授权，查询实际状态。
 
 ## 3. 节点邀请与二维码
 
@@ -260,30 +267,30 @@ Core 管道断开、超时或响应结构损坏后，通道立即停用并保留
 
 ## 5. 域名节点与内建 Cloudflare Tunnel 配置
 
-以下命令编辑 `mesh init` 创建的私有节点 YAML，不连接守护进程，不依赖 cloudflared、外部 YAML 编辑器或额外 Tunnel 客户端。配置依旧由 nodus 列表中的 type: local / remote 区分，不新增配置版本或兼容旧格式。
+以下命令默认编辑设备表中的私有节点记录，显式传入 `--profile` 时编辑独立的私有 YAML，不连接守护进程，不依赖 cloudflared、外部 YAML 编辑器或额外 Tunnel 客户端。共享 nodus 列表仅包含连接定义；本机按设备绑定的名称选择，Core 解析对应公钥，不接受 type、bind 或授权字段，不兼容旧格式。
 
 NAS 本地节点：
 
 ```sh
-nodus mesh init --name nas --bind 0.0.0.0 --output /private/path/nas.yaml --json
+nodus mesh init --name nas --bind 0.0.0.0 --profile /private/path/nas.yaml --json
 nodus mesh tunnel-set --profile /private/path/nas.yaml --name nas --hostname nas.example.com --token-file /private/path/tunnel-token --json
 ```
 
 另一台主机创建自己的本地身份，并将 NAS 公钥固定为远程节点：
 
 ```sh
-nodus mesh init --name laptop --bind 0.0.0.0 --output /private/path/laptop.yaml --json
+nodus mesh init --name laptop --bind 0.0.0.0 --profile /private/path/laptop.yaml --json
 nodus mesh remote-set --profile /private/path/laptop.yaml --name nas --public-key '<NAS公开身份>' --domain nas.example.com --json
 nodus config check /private/path/laptop.yaml --kind mesh --json
 ```
 
-HOST 是规范化主机名，不包含 URL scheme、路径或端口；PORT 为1至65535，默认443。Tunnel hostname 使用 Core 接受的规范域名。名称必填、全配置唯一；替换同名 remote 不重复追加，同名 local 不能被 remote-set 覆盖；重复身份、错误域名、无效凭据由 Core 明确拒绝，原文件保持。tunnel-disable 只能操作已有 local。
+HOST 是规范化主机名，不包含 URL scheme、路径或端口；PORT 为1至65535，默认443。Tunnel hostname 使用 Core 接受的规范域名。名称必填、全配置唯一；同一公钥身份不重复追加，其他托管节点的私钥和引用保留；重复身份、错误域名、无效凭据由 Core 明确拒绝，原文件保持。tunnel-disable 只操作本设备绑定节点。
 
 目标父目录必须是运行用户所有的0700私有目录；节点文件与凭据文件须通过现有私有文件检查，拒绝符号链接、多重硬链接、非当前用户所有及组/其他用户可读写的文件。凭据不得以命令行明文传入。身份和 Tunnel token 仅保存在该私有节点 YAML，普通主配置不新增凭据字段；输出不包含私钥、token或完整文档。
 
 保存会将完整文档规范化为 YAML 支持的 JSON 流式语法，保留字段值和节点身份，不保留注释与原排版。沿用私有文件64KiB读取边界，输出超过边界时拒绝保存。CLI 编辑使用同目录互斥锁避免并发覆盖；忙时立即失败，不等待或自动重试。发布前复核原内容，临时文件0600，写入同步后同目录原子替换并同步目录。校验或发布前失败保留原文件；发布后同步失败返回 UnconfirmedOutcome，须核对磁盘文件，不推断已回滚。
 
-成功 JSON 的 data 包含 profile（绝对路径）、name、changed（磁盘字节是否变化）、applied:false（本命令未应用运行态）。重复相同配置返回 changed:false。命令不自动重启、授权或连接。使用已有 mesh create --profile 或 run --mesh-bootstrap 加载文件；已运行节点须显式 down/create，连接授权另用 mesh peer --allow true；WSS 对端省略 --endpoint，由已固定的 YAML 域名选择，服务端也需固定并授权客户端公钥。
+成功 JSON 的 data 包含 profile（绝对路径）、name、changed（磁盘字节是否变化）、applied:false（本命令未应用运行态）。重复相同配置返回 changed:false。命令不自动重启、授权或连接。使用 mesh start 启动对应节点；已运行节点须显式 stop/start，连接授权另用 mesh peer --allow true；WSS 对端省略 --endpoint，由已固定的 YAML 域名选择，服务端也需固定并授权客户端公钥。
 
 Cloudflare 账号、Tunnel token、域名 DNS 与发布主机名规则需事先配置。本命令不创建 Cloudflare 平台资源、不修改其他 Web 服务，也不证明边缘注册或公网可达。实际 Tunnel 连接由 Core 内建连接器负责。真实 Cloudflare 公网域名验收需对应账号和域名资源。
 
@@ -300,3 +307,24 @@ Cloudflare请求、响应验证、Token归属核对及候选YAML合并全部在C
 --timeout沿用CLI全局选项，默认10秒，交付Core本次网络请求；Core私有管道仍受既有30秒交换期限约束，指定更长时间不意味着延长管道确认期限。无后台刷新或自动重试。保存成功data新增fetched:true、persisted:true，applied:false；changed继续表示磁盘字节变化。Core只返回候选时persisted:false，不能把获取成功误报为已落盘。失败不删除旧凭据；发布后同步失败按既有UnconfirmedOutcome处理。
 
 新命令继承上述YAML排版规范化、目录互斥、权限、来源文件复核及失败隔离。Core固定官方HTTPS地址且不跟随重定向，禁止自定义API服务或跳过证书校验。原始Core错误码保留，普通输出不含API授权、Tunnel Token或候选正文。
+
+
+## 设备表与自启
+
+```sh
+nodus mesh init
+nodus mesh inspect
+nodus mesh start
+nodus mesh autostart --enabled true
+nodus mesh autostart
+nodus mesh autostart --enabled false
+nodus mesh stop --network '<本次启动返回的运行句柄>'
+```
+
+安装版默认使用 `nodus.service` 的 `ExecStart --config` 指定的主配置，由服务用户执行命令。非安装版沿用 `$XDG_CONFIG_HOME/nodus/config.yaml` 或 `~/.config/nodus/config.yaml`。默认初始化保留已有主配置，不存在时按宿主模板创建，节点名默认 local，监听 IP 默认 0.0.0.0。重复初始化拒绝覆盖设备身份。默认节点的私有文档、名称、监听 IP、预期公钥及自启开关按主配置绝对路径保存在设备表。安装版设备表为 `/usr/local/etc/nodus/state/nodus/mesh-bindings.json`，非安装版位于用户配置目录。设备表含私钥，须限制为服务账号独占的 0600 文件，不得作为普通日志或公开配置分享。
+
+`mesh autostart` 返回设备表中的状态。加 `--enabled true` 时先校验身份，`false` 关闭自启。设置不启动或停止当前节点，初始化时自启关闭。未初始化时查询返回 false，设置退出 2。公钥不符退出 1。成功退出 0，JSON stdout 返回 `data.config` 和 `data.autostart`，JSON 错误写 stdout，人类错误写 stderr。安装器以服务用户在停服前执行同一查询。
+
+通过 `--config` 指定宿主配置，或通过 `--profile` 独立管理共享 YAML，两者互斥。独立文件不参与服务自启。独立 YAML 要求名称唯一，不含 type、bind 或授权字段，授权不按同名继承。启动成功后记录名称和监听 IP，停止只释放本次运行句柄。
+
+初始化不得占用绑定表路径。完整绑定表上限为 64 KiB，超限退出 1 并保留旧表。若 Core 已启动但保存失败，CLI 尝试关闭该节点，保留原错误和退出码。`error.phase` 为 `mesh-binding-save`，`error.params` 含 `binding_phase`、`network_id` 和 `compensation`。其中 `confirmed=true` 表示已确认关闭，`false` 时查看 `compensation.error` 并用 `status` 核对该句柄。

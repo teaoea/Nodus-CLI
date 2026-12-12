@@ -403,7 +403,7 @@ fn remote_options_preserve_literal_values_and_ipc_outcomes() {
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let server = thread::spawn(move || {
-        for version in [7, 8, 8, 8, 8] {
+        for version in [8, 8, 9, 9, 9, 9] {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -415,7 +415,7 @@ fn remote_options_preserve_literal_values_and_ipc_outcomes() {
                 .write_all(&(hello.len() as u32).to_be_bytes())
                 .unwrap();
             stream.write_all(&hello).unwrap();
-            if version == 7 {
+            if version == 8 {
                 assert_eq!(stream.read(&mut [0]).unwrap(), 0);
                 continue;
             }
@@ -427,7 +427,7 @@ fn remote_options_preserve_literal_values_and_ipc_outcomes() {
             let action = &body["action"];
             assert_eq!(action["network_id"], "probe");
             match action["operation"].as_str().unwrap() {
-                "mesh_administrator" => assert_eq!(action["public_key"], "--socket"),
+                "mesh_peer" => assert_eq!(action["public_key"], "--socket"),
                 "mesh_guest_renew" => assert_eq!(action["fingerprint"], "--json"),
                 "mesh_access_set" => assert_eq!(action["allow_peer_keys"][0], "--quiet"),
                 "mesh_forward_start" => assert!(
@@ -441,9 +441,23 @@ fn remote_options_preserve_literal_values_and_ipc_outcomes() {
             // 已收到变更请求但不发送回执，客户端必须报告结果未确认。
         }
     });
+    // v8 只能发送问候帧，不能收到 v9 的主动连接请求。
+    let connect = fixture
+        .command()
+        .args(["mesh", "connect", "--name", "NAS"])
+        .arg("--profile")
+        .arg(fixture.dir.join("mesh.yaml"))
+        .arg("--socket")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        envelope(&connect, 7)["error"]["name"],
+        "ProtocolIncompatible"
+    );
     for (args, code) in [
-        (vec!["admin", "--public-key", "key", "--allow", "true"], 7),
-        (vec!["admin", "--public-key", "--socket", "--allow=true"], 8),
+        (vec!["peer", "--public-key", "key", "--allow", "true"], 7),
+        (vec!["peer", "--public-key", "--socket", "--allow=true"], 8),
         (
             vec![
                 "guest-renew",
@@ -495,6 +509,15 @@ fn remote_options_preserve_literal_values_and_ipc_outcomes() {
     }
     server.join().unwrap();
     for args in [
+        vec![
+            "admin",
+            "--network",
+            "probe",
+            "--public-key",
+            "key",
+            "--allow",
+            "true",
+        ],
         vec!["admin", "--network", "probe", "--public-key"],
         vec![
             "admin",

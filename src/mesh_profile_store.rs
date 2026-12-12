@@ -506,12 +506,16 @@ impl DeviceBinding {
     }
 }
 
+pub(crate) fn profile_bytes(source: &MeshSource) -> Result<security::ManagedSecretBytes, CliError> {
+    match source {
+        MeshSource::File(path) => security::read_secret_file_bytes(path),
+        MeshSource::Device(path) => load_binding(path)?.device_input(),
+    }
+}
+
 pub(crate) fn inspect(source: &MeshSource) -> Result<Value, CliError> {
     let profile = source.path();
-    let bytes = match source {
-        MeshSource::File(_) => security::read_secret_file_bytes(profile)?,
-        MeshSource::Device(_) => load_binding(profile)?.device_input()?,
-    };
+    let bytes = profile_bytes(source)?;
     let text = std::str::from_utf8(bytes.expose_bytes())
         .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
     let mut prepared = Document(core_process::once(

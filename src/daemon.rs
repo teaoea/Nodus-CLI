@@ -464,6 +464,18 @@ impl State<'_> {
                 return self.apply(&path, Some(expected_revision.unwrap_or(self.revision)));
             }
             Action::ConfigReload => return self.apply(&self.path.clone(), Some(self.revision)),
+            Action::MeshConnect { profile, name } => {
+                let bytes = crate::mesh_profile_store::profile_bytes(&profile)?;
+                let text = std::str::from_utf8(bytes.expose_bytes())
+                    .map_err(|_| CliError::usage("Node configuration must be UTF-8 YAML"))?;
+                let reply = self.field(
+                    "mesh_profile_connect",
+                    json!({"profile_yaml":text, "name":name}),
+                    "mesh",
+                )?;
+                self.remember(&reply)?;
+                reply
+            }
             Action::MeshStart { profile, name, bind } => {
                 let binding = crate::mesh_profile_store::select(profile.path(), &name, bind.as_deref())?;
                 let input = binding.input(&profile)?;
@@ -492,11 +504,6 @@ impl State<'_> {
             Action::MeshHandshake { network_id, public_key } => {
                 self.field("mesh_nodus_static", json!({"network_id":network_id,"request":{"action":"handshake","public_key":public_key}}), "mesh")?
             }
-            Action::MeshAdministrator { network_id, public_key, allow } => self.field(
-                "mesh_nodus_static",
-                json!({"network_id":network_id, "request":{"action":"administrator_set","public_key":public_key,"allow":allow}}),
-                "mesh",
-            )?,
             Action::MeshAdministrators { network_id } => self.field(
                 "mesh_nodus_static",
                 json!({"network_id":network_id, "request":{"action":"administrators"}}),

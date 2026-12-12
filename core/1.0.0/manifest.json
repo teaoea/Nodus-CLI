@@ -8,15 +8,15 @@
   "protocol_version": 1,
   "files": {
     "nodus-core-linux-x86_64-gnu": {
-      "sha256": "ab3fde70f894c196849985ad1e281f53df12f92774b78454f96c87b82a6f6eee",
-      "size": 14742008,
+      "sha256": "24eab7d409b030fd34cb8e2b05515a00ea55a8c3dc0cce115e86bb4da5d03832",
+      "size": 14853608,
       "target": "x86_64-unknown-linux-gnu",
-      "source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+      "source_commit": "2a4f140d4fb4cb11d6d171884aac60cf1fc7d9f4",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
-      "verification": "Linux aarch64 宿主转译执行 stdio、配置校验、启动、停止、重新启动与端口释放。构建目标 x86_64-unknown-linux-gnu。最低 glibc 版本未单独实机认证。",
+      "verification": "本地 Debian ARM64 环境执行 stdio 版本核对，x86_64 经转译。最低系统版本未实机验收。",
       "third_party_components": [
         "adler2@2.0.1",
         "aead@0.5.2",
@@ -238,9 +238,9 @@
           "mesh-node"
         ],
         "core_abi_version": 0,
-        "core_build_id": "949186083979825cb304ec5ccffd60565aebc75a5d568e5b42755b7a4555432a",
+        "core_build_id": "15dd1fa26639bdadd5da55f494f3d9769c6efc596df7a6f5fb3e62b8bfb25ae6",
         "core_capability_bits": 0,
-        "core_source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+        "core_source_commit": "2a4f140d4fb4cb11d6d171884aac60cf1fc7d9f4",
         "core_source_dirty": true,
         "core_version": "1.0.0-dev",
         "protocol_version": 1,
@@ -248,15 +248,15 @@
       }
     },
     "nodus-core-linux-arm64-gnu": {
-      "sha256": "421cc6e235325b14d2fb3410eb70fd7720cc2a93524dcef2b258a5d51b55e054",
-      "size": 13224296,
+      "sha256": "9f58019eb1818217c2d6accba9a2f5f1e9fb2236180350c532735e4c85fc722d",
+      "size": 13328744,
       "target": "aarch64-unknown-linux-gnu",
-      "source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+      "source_commit": "2a4f140d4fb4cb11d6d171884aac60cf1fc7d9f4",
       "source_dirty": true,
       "toolchain": "zig",
       "minimum": "Kernel 5.10 / glibc 2.28",
       "minimum_runtime_verified": false,
-      "verification": "Linux aarch64 宿主原生执行 stdio、配置校验、启动、停止、重新启动与端口释放。构建目标 aarch64-unknown-linux-gnu。最低 glibc 版本未单独实机认证。",
+      "verification": "本地 Debian ARM64 环境运行真实双 CLI 共享配置主动连接、认证、断开和绑定保留。最低系统版本未实机验收。",
       "third_party_components": [
         "adler2@2.0.1",
         "aead@0.5.2",
@@ -477,9 +477,9 @@
           "mesh-node"
         ],
         "core_abi_version": 0,
-        "core_build_id": "f762d22805f95968c62895c86f38742692255416cf50a31cf7b2438651777821",
+        "core_build_id": "72af5ff8691255d76729992318a58f521290bc96cd599465c67e60ded1854ee6",
         "core_capability_bits": 0,
-        "core_source_commit": "f3bfa320512895fbbbc8c70bf57a1fcd8647208e",
+        "core_source_commit": "2a4f140d4fb4cb11d6d171884aac60cf1fc7d9f4",
         "core_source_dirty": true,
         "core_version": "1.0.0-dev",
         "protocol_version": 1,

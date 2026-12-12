@@ -1584,9 +1584,9 @@ pub fn render_help(topic: HelpTopic) -> &'static str {
                mesh tunnel-set [--profile <YAML>] --name <NAME> --hostname <HOST> --token-file <FILE>   Configure a local tunnel offline\n\
                mesh tunnel-fetch [--profile <YAML>] --name <NAME> --hostname <HOST> --account-id <ID> --tunnel-id <UUID> --api-token-file <FILE>   Core Fetch and save a tunnel token via Core\n\
                mesh tunnel-disable [--profile <YAML>] --name <NAME>   Remove local tunnel settings\n\
+               mesh connect --name <TARGET> [--profile <YAML>] Start outbound authentication without changing device binding\n\
                mesh start [--profile <YAML>] [--name <NAME>] [--bind <IP>] Start a node and return its handle\n\
                mesh status | stop --network <HANDLE> Query or stop a node without deleting its configuration\n\
-               mesh admin --network <HANDLE> --public-key <KEY> --allow true|false Grant or revoke administrator access separately from peer access\n\
                mesh admins --network <HANDLE> List current administrators\n\
                mesh handshake --network <HANDLE> --public-key <KEY> Request a handshake and check status separately\n\
                mesh peer --network <HANDLE> --public-key <KEY> [--endpoint <IP:PORT>] --allow <true|false> Grant or revoke peer access\n\

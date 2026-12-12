@@ -102,6 +102,10 @@ pub enum Action {
         expected_revision: Option<u64>,
     },
     ConfigReload,
+    MeshConnect {
+        profile: MeshSource,
+        name: String,
+    },
     MeshStart {
         profile: MeshSource,
         name: String,
@@ -110,11 +114,6 @@ pub enum Action {
     MeshHandshake {
         network_id: String,
         public_key: String,
-    },
-    MeshAdministrator {
-        network_id: String,
-        public_key: String,
-        allow: bool,
     },
     MeshAdministrators {
         network_id: String,
@@ -210,10 +209,10 @@ impl Action {
             Self::Stop
                 | Self::ConfigApply { .. }
                 | Self::ConfigReload
+                | Self::MeshConnect { .. }
                 | Self::MeshStart { .. }
                 | Self::MeshStop { .. }
                 | Self::MeshPeer { .. }
-                | Self::MeshAdministrator { .. }
                 | Self::MeshHandshake { .. }
                 | Self::MeshAccessSet { .. }
                 | Self::MeshGuestGrant { .. }
@@ -239,7 +238,6 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
                     | "stop"
                     | "peer"
                     | "handshake"
-                    | "admin"
                     | "admins"
                     | "access-status"
                     | "access-set"
@@ -296,11 +294,11 @@ pub(crate) fn takes_value(command: &str, action: &str, flag: &str) -> bool {
                     | "--api-token-file"
             )
             | ("mesh", "tunnel-disable", "--profile" | "--name")
+            | ("mesh", "connect", "--profile" | "--name")
             | ("mesh", "start", "--profile" | "--name" | "--bind")
             | ("mesh", "init", "--name" | "--bind" | "--profile")
             | ("mesh", "peer", "--public-key" | "--endpoint" | "--allow")
             | ("mesh", "handshake", "--public-key")
-            | ("mesh", "admin", "--public-key" | "--allow")
             | (
                 "logs",
                 "enable" | "disable" | "read" | "follow",
@@ -340,7 +338,7 @@ pub(crate) fn parse_with_config(
             ))?,
             expected_revision: parser.number("--expected-revision")?,
         },
-        ("mesh", Some("start")) => {
+        ("mesh", Some(action @ ("start" | "connect"))) => {
             let (mut profile, mut name, mut bind) = (None, None, None);
             loop {
                 if profile.is_none()
@@ -357,7 +355,7 @@ pub(crate) fn parse_with_config(
                     name = Some(value.to_owned());
                     continue;
                 }
-                if bind.is_none()
+                if action == "start" && bind.is_none()
                     && let Some(value) = parser.flag("--bind")?
                 {
                     bind = Some(value.to_owned());
@@ -365,19 +363,26 @@ pub(crate) fn parse_with_config(
                 }
                 break;
             }
-            Action::MeshStart {
-                profile: MeshSource::resolve(profile, config)?,
-                name: name.unwrap_or_else(|| "local".into()),
-                bind,
+            let profile = MeshSource::resolve(profile, config)?;
+            if action == "connect" {
+                Action::MeshConnect {
+                    profile,
+                    name: name.ok_or_else(|| CliError::usage("Missing --name"))?,
+                }
+            } else {
+                Action::MeshStart {
+                    profile,
+                    name: name.unwrap_or_else(|| "local".into()),
+                    bind,
+                }
             }
         }
         (
             "mesh",
             Some(
-                action @ ("status" | "stop" | "peer" | "handshake" | "admin" | "admins"
-                | "access-status" | "access-set" | "guest-grant" | "guest-renew"
-                | "guest-revoke" | "access-query" | "forward-start" | "forward-stop"
-                | "forwards"),
+                action @ ("status" | "stop" | "peer" | "handshake" | "admins" | "access-status"
+                | "access-set" | "guest-grant" | "guest-renew" | "guest-revoke"
+                | "access-query" | "forward-start" | "forward-stop" | "forwards"),
             ),
         ) => {
             let network_id = parser
@@ -388,18 +393,6 @@ pub(crate) fn parse_with_config(
                 .to_owned();
             match action {
                 "admins" => Action::MeshAdministrators { network_id },
-                "admin" => Action::MeshAdministrator {
-                    network_id,
-                    public_key: parser
-                        .flag("--public-key")?
-                        .ok_or_else(|| CliError::usage("Missing --public-key"))?
-                        .to_owned(),
-                    allow: parser
-                        .flag("--allow")?
-                        .ok_or_else(|| CliError::usage("Missing --allow true|false"))?
-                        .parse()
-                        .map_err(|_| CliError::usage("--allow requires true or false"))?,
-                },
                 "handshake" => Action::MeshHandshake {
                     network_id,
                     public_key: parser
@@ -748,6 +741,23 @@ mod tests {
 
     fn vec_s(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn connect_requires_a_target_and_never_accepts_a_bind_or_secret() {
+        let config = std::path::Path::new("/tmp/config.yaml");
+        let parse_target = |args: &[&str]| parse_with_config("mesh", &vec_s(args), Some(config));
+        assert_eq!(
+            parse_target(&["connect", "--name", "NAS"]).unwrap(),
+            Some(Action::MeshConnect {
+                name: "NAS".into(),
+                profile: MeshSource::Device(config.to_owned()),
+            })
+        );
+        assert!(parse_target(&["connect"]).is_err());
+        for flag in ["--bind", "--private-key", "--credential", "--name"] {
+            assert!(parse_target(&["connect", "--name", "NAS", flag, "extra"]).is_err());
+        }
     }
 
     #[test]

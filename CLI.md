@@ -2,6 +2,12 @@
 
 `nodus` 仅负责 Linux Mesh 节点部署，非 Linux 目标编译时拒绝。主机进程、配置和身份文件由 CLI 管理；组网、授权、连接和控制资源语义由 Core 提供。系统安装见 [README.md](README.md)。
 
+## 版本与升级
+
+本文描述未发布的开发版（IPC v9）。[发布版 v2.0.0](https://github.com/teaoea/Nodus-CLI/blob/v2.0.0/CLI.md) 使用 IPC v8，支持 `mesh admin`，没有 `mesh connect`。开发版移除 `mesh admin`（调用退出 2），保留 `mesh admins` 查询。远程管理要求目标节点主私钥认证。
+
+升级前私密备份配置、设备表、节点身份和凭据。逐个检查共享 YAML 和设备表内嵌配置中的 Nodus 节点，删除整个 `peers` 字段，包括 `peers: []`。新内核会拒绝含该字段的配置，不自动迁移，无需替代字段。配套升级客户端、守护进程和随包 Core，重启守护进程。
+
 ## 当前命令
 
 | 命令 | 部署用途 |
@@ -11,10 +17,10 @@
 | `run`、`daemon` | 持有单个 Core 的 Mesh 节点宿主 |
 | `status`、`stop` | 查询宿主或等待其关闭完成 |
 | `config current/apply/reload` | 查询或更新宿主主配置，失败保留旧代次 |
-| `mesh start/status/stop` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
+| `mesh start/connect/status/stop` | 独立 Nodus 私有配置创建、加载、状态、节点授权和停用 |
 | `logs status`、`diag export <FILE>` | Core 日志状态和私有脱敏宿主诊断 |
 
-已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v8 客户端和守护进程必须配套升级。协议版本不一致时，在发送控制请求前返回 `ProtocolIncompatible`（退出 7）。
+已移除代理、路由、节点测速、连接管理、DNS 缓存、TUN、透明网关、设备控制、MitM 和代理服务端命令，以及 `--connection-limit`、`--enable-tun` 和 `--kind gateway/server`。这些旧用法退出 2。当前为开发接口，IPC v9 客户端和守护进程必须配套升级。协议版本不一致时，在发送控制请求前返回 `ProtocolIncompatible`（退出 7）。
 
 CLI 的帮助、错误和恢复提示统一使用英文。未知或已移除的命令返回 `UsageError`，退出 2，提示 `Unrecognized command` 和 `Run nodus --help to see available commands.`。已支持命令的参数错误保留具体原因。默认错误写 stderr，JSON 模式只写 stdout。Core 返回本地化错误时，机器名称使用 `CoreError` 加原始错误码。未单独翻译的错误使用英文分类说明。原始错误码、参数、字段位置和用户数据保留。
 
@@ -150,11 +156,11 @@ nodus [--socket <PATH>] run [--config <FILE>] [--memory-budget <SIZE>] [--log-di
 | `mesh tunnel-fetch [--profile YAML] --name NAME --hostname HOST --account-id ID --tunnel-id UUID --api-token-file FILE` | 单次联网准备及本地保存 | Core 调用官方 API 获取并核验 Token，准备完整私有候选；CLI 原子保存，不应用运行态 |
 | `mesh tunnel-set [--profile YAML] --name NAME --hostname HOST --token-file FILE` | 离线 | 为本设备绑定且名称一致的节点配置内建 Cloudflare Tunnel；凭据从当前用户所有的私有文件读取；完整校验后原子保存 |
 | `mesh tunnel-disable [--profile YAML] --name NAME` | 离线 | 移除指定 local 的 cloudflare_tunnel；保留身份、监听及其他节点 |
+| `mesh connect --name NAME [--profile YAML]` | IPC变更 | 每次连接共享文件都须显式指定 --profile。省略时读取设备表内嵌配置，不沿用上次文件路径。Core 用目标主私钥发起独立出站认证，不改本机绑定。返回 data.network_id 后用 mesh status 查询或 mesh stop 停止，`static_nodus.authenticated_peers` 为 1 表示认证完成 |
 | `mesh start [--profile YAML] [--name NAME] [--bind IP]` | IPC变更 | 读取设备表或显式指定的私有文件，Core 按名称选择公钥并确认节点启动；data为Core启动回执 |
 | `mesh status --network HANDLE` | IPC查询 | 返回当前节点真实状态；公开身份位于data.static_nodus.local_node_public_key |
 | `mesh peer --network HANDLE --public-key KEY [--endpoint IP:PORT] --allow true\|false` | IPC变更 | 委派Core peer_set，仅操作配置已固定的远端；所有参数按表中顺序；不隐式授予管理、转发、出口或中继权限 |
 | `mesh handshake --network HANDLE --public-key KEY` | IPC变更 | 只提交Core握手；认证完成另查状态，不以请求成功冒充连通 |
-| `mesh admin --network HANDLE --public-key KEY --allow true\|false` | IPC变更 | 由本机服务账号对已有连接授权的节点显式授予或撤销管理员权限，参数按列出顺序，成功返回当前管理员列表 |
 | `mesh admins --network HANDLE` | IPC查询 | 返回 `data.administrators`，每项含 public_key 和 generation。连接授权本身不授予管理权限 |
 | `mesh access-status --network HANDLE` | IPC查询 | 查询本机 SSH／远程桌面服务状态及当前有效访客密钥指纹（不含明文） |
 | `mesh access-set --network HANDLE --service ssh\|remote_desktop --enabled true\|false [--target IP:PORT] [--protocol rdp\|vnc] [--allow-peer KEY]...` | IPC变更 | 显式开启或关闭本机 SSH／远程桌面代理；配置变更立即断开旧代次活动会话 |

@@ -638,6 +638,32 @@ fn shared_profile_has_independent_device_bindings_and_no_implicit_identity() {
         phone_key
     );
     assert_eq!(fs::read(&profile).unwrap(), stable);
+    // 将真实监听端点写入共享文档，主动连接必须独立于已经运行的本机节点。
+    let mut shared = second["profile_document"].clone();
+    let target = shared["nodus"].as_array_mut().unwrap().iter_mut()
+        .find(|node| node["name"] == "Mac").unwrap();
+    target["transport"] = serde_json::json!("udp");
+    target["address"] = serde_json::json!([mac_node["static_nodus"]["endpoint"]]);
+    let shared = shared.to_string();
+    fs::write(&profile, &shared).unwrap();
+    let dial = data(phone.online(&["mesh", "connect", "--profile", path, "--name", "Mac"]));
+    assert!(!dial.to_string().contains("nodus-secret:"));
+    assert_eq!(dial["static_nodus"]["inbound_enabled"], false);
+    let handle = dial["network_id"].as_str().unwrap();
+    assert_ne!(handle, phone_node["network_id"].as_str().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = data(phone.online(&["mesh", "status", "--network", handle]));
+        if status["static_nodus"]["authenticated_peers"] == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "outbound authentication timed out");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    data(phone.online(&["mesh", "stop", "--network", handle]));
+    let local = data(phone.online(&["mesh", "status", "--network", phone_node["network_id"].as_str().unwrap()]));
+    assert_eq!(local["static_nodus"]["local_node_public_key"], phone_key);
+    assert!(fs::read_to_string(&profile).unwrap() == shared);
     for (lab, name) in [(&mac, "Mac"), (&phone, "iPhone")] {
         let binding: Value = serde_json::from_slice(
             &fs::read(lab.dir.join("device/nodus/mesh-bindings.json")).unwrap(),
@@ -892,10 +918,8 @@ fn remote_management_lifecycle() {
     let second=nodus_cli::core_process::once(serde_json::json!({"op":"prepare_profile","request":{"profile_yaml":fs::read_to_string(&profile).unwrap(),"local":{"name":"b"}}})).unwrap();
     let ak = first["public_key"].as_str().unwrap();
     let bk = second["local_public_key"].as_str().unwrap();
-    let mut doc = second["profile_document"].clone();
-    for node in doc["nodus"].as_array_mut().unwrap() {
-        node["peers"] = serde_json::json!([if node["name"] == "a" { bk } else { ak }]);
-    }
+    let doc = &second["profile_document"];
+    assert!(doc["nodus"].as_array().unwrap().iter().all(|node| node.get("peers").is_none()));
     fs::write(&profile, doc.to_string()).unwrap();
     a.start();
     b.start();
@@ -940,14 +964,17 @@ fn remote_management_lifecycle() {
             ],
         ));
     }
-    for allow in ["true", "false"] {
-        data(aa("admin", &["--public-key", bk, "--allow", allow]));
-        let admins = data(aa("admins", &[]));
-        assert_eq!(
-            admins["administrators"].to_string().contains(bk),
-            allow == "true"
-        );
-    }
+    assert_eq!(
+        aa("admin", &["--public-key", bk, "--allow", "true"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(
+        !data(aa("admins", &[]))["administrators"]
+            .to_string()
+            .contains(bk)
+    );
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
     data(aa(
@@ -1152,7 +1179,7 @@ fn remote_management_lifecycle() {
         assert!(start.elapsed() >= Duration::from_millis(ms - 100));
         assert_eq!(core_pid(&b), local);
         assert_eq!(data(bb("status", &[]))["static_nodus"]["running"], true);
-        data(bb("admin", &["--public-key", ak, "--allow", "false"]));
+        data(bb("admins", &[]));
     }
     drop(paused);
     assert_eq!(

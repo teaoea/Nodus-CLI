@@ -2,11 +2,19 @@
 
 Nodus CLI 用于在 Linux 服务器部署和管理 Mesh 节点，支持 Nodus 节点、入网邀请与二维码，以及官方 Tailscale／接入已有 Headscale 的独立节点实例。
 
-当前版本：**2.0.0**。从 [GitHub Releases](https://github.com/teaoea/Nodus-CLI/releases/tag/v2.0.0) 下载已编译的发布包，服务器无需安装 Rust、Cargo 或取得私有 Core 源码。
+已发布版本为 **2.0.0**（IPC v8）。从 [GitHub Releases](https://github.com/teaoea/Nodus-CLI/releases/tag/v2.0.0) 下载已编译的发布包，服务器无需安装 Rust、Cargo 或取得私有 Core 源码。
 
-**从 1.x 升级前**，请先备份配置、节点身份及私有凭据。2.0 使用 IPC v8，客户端和守护进程需要同步升级。旧 Mesh 配置不会自动迁移。升级后请核对服务启动参数、设备表和节点自启状态。
+**从 1.x 升级前**，请先备份配置、节点身份及私有凭据。升级到 2.0.0 时，客户端和守护进程需要同步升级。旧 Mesh 配置不会自动迁移。升级后请核对服务启动参数、设备表和节点自启状态。
 
-## 下载与安装
+### 发布版与开发版的区别
+
+下方下载和安装命令对应 [v2.0.0 命令契约](https://github.com/teaoea/Nodus-CLI/blob/v2.0.0/CLI.md)。该版本提供 `mesh admin`，没有 `mesh connect`。当前源码的[开发版命令契约](CLI.md)使用 IPC v9，新增 `mesh connect`，移除 `mesh admin`，保留只读查询 `mesh admins`。开发版尚未发布，仅看 `cli_version` 无法区分两者。
+
+**切换到开发版前**，先私密备份配置、设备表、节点身份和凭据，保留原安装包。检查共享 YAML 和设备表内嵌的节点配置，从每个 Nodus 节点移除整个 `peers` 字段，包括 `peers: []`。新内核会拒绝仍含该字段的配置，无需替代字段。不要覆盖备份。
+
+客户端、守护进程与随包 Core 应成套更新，并重启守护进程。v8 与 v9 混用时，客户端在发送控制请求前退出 7。升级后核对节点启动和绑定状态。
+
+## 下载与安装（v2.0.0）
 
 ### 在线安装
 
@@ -197,9 +205,11 @@ sudo -u nodus nodus mesh tunnel-fetch --name local --hostname nas.example.com --
 
 Core统一完成官方API调用、凭据归属和候选配置准备；App也可调用同一Core接口。CLI只负责私有文件操作，不保存API Token到节点YAML。普通启动复用已保存的Tunnel Token。详见[命令契约](CLI.md#core-自动获取并保存-tunnel-token)。
 
-### 远程管理（IPC v8）
+### 远程管理
 
-客户端和守护进程须同步升级。以服务账号查询 `nodus mesh admins --network HANDLE` 和 `nodus mesh access-status --network HANDLE`。将 HANDLE 替换为启动返回的运行句柄，并沿用当前服务的 Socket 参数。管理员授权独立于节点连接授权。
+发布版 v2.0.0（IPC v8）使用 `mesh admin` 单独授予或撤销管理员权限。开发版（IPC v9）已删除这项操作，远程管理仅接受目标节点主私钥认证，普通节点和服务密钥均不能获取管理权限。
+
+两个版本都可用服务账号查询 `nodus mesh admins --network HANDLE` 和 `nodus mesh access-status --network HANDLE`。将 HANDLE 替换为启动返回的运行句柄，并沿用当前服务的 Socket 参数。
 
 签发访客密钥时必须提供 `--output FILE`。选择服务账号拥有的私有目录，文件权限为 0600，已有文件不会被覆盖。输出文件系统需要支持 `O_TMPFILE`，守护进程需能访问 `/proc/self/fd`。命令只显示公开信息。若签发后交付失败，请使用错误提示中的运行句柄、服务和指纹精确撤销该条授权，勿省略 `--fingerprint` 或直接重签。密钥过期或撤销后，文件仍须妥善处理。授权、续期、撤销和回环转发的参数和结果见 [CLI 命令契约](CLI.md#远程管理的权限与回执)。
 

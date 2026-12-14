@@ -254,11 +254,9 @@ fn explicit_config_init_preserves_existing_file() {
         .output()
         .unwrap();
     let summary = envelope(&checked, 0);
-    assert_eq!(
-        summary["data"]["main_summary"]["system_proxy_enabled"],
-        false
-    );
-    assert_eq!(summary["data"]["main_summary"]["lan_share_enabled"], false);
+    for key in ["system_proxy_enabled","lan_share_enabled","system_proxy_port","lan_share_port"] {
+        assert!(summary["data"]["main_summary"].get(key).is_none());
+    }
     assert_eq!(
         fs::metadata(&config).unwrap().permissions().mode() & 0o777,
         0o600

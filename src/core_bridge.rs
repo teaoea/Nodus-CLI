@@ -53,10 +53,6 @@ pub struct PlatformCapabilities {
 pub struct CoreConfigSummary {
     pub mode: String,
     pub port: u16,
-    pub system_proxy_enabled: bool,
-    pub system_proxy_port: u16,
-    pub lan_share_enabled: bool,
-    pub lan_share_port: u16,
     pub node_count: usize,
     pub rule_count: usize,
     pub rule_provider_count: usize,

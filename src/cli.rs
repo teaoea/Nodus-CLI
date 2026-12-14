@@ -1496,8 +1496,6 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
              ----------------------------------------\n\
              Routing mode:           {:?}\n\
              Mixed port:       {}\n\
-             System proxy:           {} (port {})\n\
-             LAN sharing:         {} (port {})\n\
              Outbound nodes:         {}\n\
              Inline rules:         {}\n\
              Rule sets:       {}\n\
@@ -1507,18 +1505,6 @@ fn render_config_summary_human(report: &ConfigCheckReport, quiet: bool) -> Strin
             report.path,
             s.mode,
             s.port,
-            if s.system_proxy_enabled {
-                "enabled"
-            } else {
-                "disabled"
-            },
-            s.system_proxy_port,
-            if s.lan_share_enabled {
-                "enabled"
-            } else {
-                "disabled"
-            },
-            s.lan_share_port,
             s.node_count,
             s.rule_count,
             s.rule_provider_count,
